@@ -144,6 +144,12 @@ if (isset($_POST['bd_faq_ajax']) && $_POST['bd_faq_ajax'] == '1') {
             case 'get_question_groups':
                 $response = handle_get_question_groups($db);
                 break;
+            case 'get_group_questions_list':
+                $response = handle_get_group_questions_list($db);
+                break;
+            case 'include_questions_from_group':
+                $response = handle_include_questions_from_group($db);
+                break;
             case 'get_all_groups':
                 $response = handle_get_all_groups($db);
                 break;
@@ -2155,6 +2161,83 @@ function handle_get_priority_questions($db, $group_id_param = null)
     return array('status' => 'success', 'html' => $html);
 }
 
+function handle_get_group_questions_list($db)
+{
+    $group_id = isset($_POST['group_id']) ? intval($_POST['group_id']) : 0;
+    if ($group_id <= 0) {
+        return array('status' => 'error', 'message' => 'Invalid group', 'questions' => array());
+    }
+    $sql = "SELECT q.id, q.question
+            FROM faq_questions q
+            JOIN faq_group_questions gq ON q.id = gq.question_id
+            WHERE gq.group_id = $group_id
+            ORDER BY gq.sort_order ASC, q.id ASC";
+    if (function_exists('mysql') && is_string($db)) {
+        $result = mysql($db, $sql);
+    } else {
+        $result = mysql_query($sql, $db);
+    }
+    $questions = array();
+    if ($result && mysql_num_rows($result) > 0) {
+        while ($row = mysql_fetch_assoc($result)) {
+            $questions[] = array('id' => intval($row['id']), 'question' => isset($row['question']) ? $row['question'] : '');
+        }
+    }
+    return array('status' => 'success', 'questions' => $questions);
+}
+
+function handle_include_questions_from_group($db)
+{
+    $target_group_id = isset($_POST['target_group_id']) ? intval($_POST['target_group_id']) : 0;
+    $question_ids = isset($_POST['question_ids']) ? $_POST['question_ids'] : array();
+    if ($target_group_id <= 0) {
+        return array('status' => 'error', 'message' => 'Select a group first (use the filter above to choose the group to add questions into).');
+    }
+    if (empty($question_ids) || !is_array($question_ids)) {
+        return array('status' => 'error', 'message' => 'No questions selected');
+    }
+    $safe_ids = array_map('intval', $question_ids);
+    $safe_ids = array_filter($safe_ids);
+    if (empty($safe_ids)) {
+        return array('status' => 'error', 'message' => 'No valid questions selected');
+    }
+    $max_sql = "SELECT COALESCE(MAX(sort_order), 0) as max_order FROM faq_group_questions WHERE group_id = $target_group_id";
+    if (function_exists('mysql') && is_string($db)) {
+        $max_result = mysql($db, $max_sql);
+    } else {
+        $max_result = mysql_query($max_sql, $db);
+    }
+    $next_order = 1;
+    if ($max_result && mysql_num_rows($max_result) > 0) {
+        $max_row = mysql_fetch_assoc($max_result);
+        $next_order = intval($max_row['max_order']) + 1;
+    }
+    $added = 0;
+    foreach ($safe_ids as $qid) {
+        $check_sql = "SELECT id FROM faq_group_questions WHERE group_id = $target_group_id AND question_id = $qid";
+        if (function_exists('mysql') && is_string($db)) {
+            $check = mysql($db, $check_sql);
+        } else {
+            $check = mysql_query($check_sql, $db);
+        }
+        if (!$check || mysql_num_rows($check) == 0) {
+            $insert_sql = "INSERT INTO faq_group_questions (group_id, question_id, sort_order) VALUES ($target_group_id, $qid, $next_order)";
+            if (function_exists('mysql') && is_string($db)) {
+                mysql($db, $insert_sql);
+            } else {
+                mysql_query($insert_sql, $db);
+            }
+            $next_order++;
+            $added++;
+        }
+    }
+    $page = isset($_POST['page']) ? max(1, intval($_POST['page'])) : 1;
+    $per_page = isset($_POST['per_page']) ? max(1, intval($_POST['per_page'])) : 10;
+    $show_all = isset($_POST['show_all']) && $_POST['show_all'] == '1';
+    $html = render_questions_table($db, $page, $per_page, $show_all);
+    return array('status' => 'success', 'message' => $added . ' question(s) added to the group.', 'html_questions' => $html, 'added' => $added);
+}
+
 function handle_get_all_groups($db)
 {
     $sql = "SELECT id, group_name, group_slug FROM faq_groups ORDER BY group_name ASC";
@@ -3374,7 +3457,18 @@ function render_assignments_table_html($result, $db, $public_domain = '')
                 
                 // If public_domain is empty, try to get it again or use fallback
                 if (empty($public_domain_clean)) {
-                    $public_domain_clean = getPublicDomain($design_settings);
+                    $fallback_design_settings = array();
+                    if (function_exists('mysql') && is_string($db)) {
+                        $fallback_settings_result = mysql($db, "SELECT * FROM faq_design_settings");
+                    } else {
+                        $fallback_settings_result = mysql_query("SELECT * FROM faq_design_settings", $db);
+                    }
+                    if ($fallback_settings_result) {
+                        while ($fs = mysql_fetch_assoc($fallback_settings_result)) {
+                            $fallback_design_settings[$fs['setting_key']] = $fs['setting_value'];
+                        }
+                    }
+                    $public_domain_clean = getPublicDomain($fallback_design_settings);
                     $public_domain_clean = rtrim($public_domain_clean, '/');
                 }
                 
@@ -3778,8 +3872,6 @@ $design_config = array(
 </script>
 
 <style>
-
-<style>
     /* Toggle Switch Styles */
     .design-mode-toggle input:checked+span {
         background-color: #10b981 !important;
@@ -3893,9 +3985,16 @@ $design_config = array(
 
                 <!-- Custom Layout Section -->
                 <div id="custom_layout_section" style="<?php echo in_array($active_design, ['minimal', 'split', 'colorful', 'modern', 'simple', 'card', 'classic']) ? 'display: none;' : ''; ?>">
+                    <div class="faq-design-instructions-block">
+                        <h4 class="faq-design-instructions-title"><i class="fa fa-lightbulb-o"></i> Design instructions</h4>
+                        <ol class="faq-design-instructions-list">
+                            <li>Every setting below controls how your FAQ block looks on the frontend. Change a value and the preview updates in real time.</li>
+                            <li><strong>Where colors are used:</strong> <em>Section background</em> — behind the whole FAQ block; <em>Card/item background</em> — each question row (and answer area); <em>Theme/accent</em> — active question highlight, borders, buttons; <em>Title</em> — section heading text; <em>Question/Answer text</em> — question and answer text color.</li>
+                        </ol>
+                    </div>
                     <div class="faq-plugin-section-header faq-section-header-compact">
                         <h4 class="faq-plugin-section-title">Custom Layout Settings</h4>
-                        <p class="faq-section-subtitle">Full control over colors, fonts, and layout. Changes update the preview in real time.</p>
+                        <p class="faq-section-subtitle">Settings are grouped by where they apply: Title, All Questions, Active Question, and Active Answer.</p>
                     </div>
 
                     <!-- Template Fixed Layout Notice -->
@@ -3975,8 +4074,31 @@ $design_config = array(
                                         <input type="number" name="container_width_custom" id="customization_container_width_custom" value="<?php echo htmlspecialchars($custom_width_value); ?>" placeholder="800" min="300" max="2000" style="width: 100px; <?php echo $is_preset_width ? 'display: none;' : ''; ?>" oninput="saveCustomizationSettingDebounced('container_width', this.value)">
                                     </div>
                                 </li>
+                            </ul>
+                        </div>
+                        <!-- Section: Title Settings -->
+                        <div class="setting_holder accordion-section">
+                            <h2 class="accordion-header" role="tab" tabindex="0">
+                                Title Settings
+                                <a class="expand_module" href="#" aria-expanded="false"><i class="fa fa-chevron-down"></i></a>
+                            </h2>
+                            <ul class="inline_list accordion-content" role="tabpanel">
+                                <li class="faq-setting-where-used">Used for the FAQ section heading (e.g. &ldquo;Frequently Asked Questions&rdquo;) and the area behind it.</li>
                                 <li>
-                                    <label for="customization_title_alignment">Section heading alignment</label>
+                                    <label for="customization_background_color_text">Background</label>
+                                    <input type="text" name="background_color" class="faq-spectrum-input faq-spectrum-alpha" id="customization_background_color_text" data-setting="background_color" value="<?php echo htmlspecialchars($background_color); ?>" placeholder="rgba(255,255,255,1)">
+                                    <small class="text-muted" style="display: block; margin-top: 4px;">Section background (behind title and all content). Use picker for transparency.</small>
+                                </li>
+                                <li>
+                                    <label for="customization_title_font_size">Font size (px)</label>
+                                    <input type="number" name="title_font_size" id="customization_title_font_size" value="<?php echo htmlspecialchars($title_font_size); ?>" min="12" max="72" oninput="saveCustomizationSettingDebounced('title_font_size', this.value)" placeholder="32">
+                                </li>
+                                <li>
+                                    <label for="customization_title_text_color_text">Text color</label>
+                                    <input type="text" name="title_text_color" class="faq-spectrum-input" id="customization_title_text_color_text" data-setting="title_text_color" value="<?php echo htmlspecialchars($title_text_color); ?>" placeholder="#1f2937">
+                                </li>
+                                <li>
+                                    <label for="customization_title_alignment">Alignment</label>
                                     <select name="title_alignment" autocomplete="off" id="customization_title_alignment" onchange="saveCustomizationSetting('title_alignment', this.value)">
                                         <option value="left" <?php echo $title_alignment == 'left' ? 'selected' : ''; ?>>Left</option>
                                         <option value="center" <?php echo $title_alignment == 'center' ? 'selected' : ''; ?>>Center</option>
@@ -3985,10 +4107,81 @@ $design_config = array(
                                 </li>
                             </ul>
                         </div>
-                        <!-- Section: Font & Text -->
+                        <!-- Section: All Questions -->
                         <div class="setting_holder accordion-section">
                             <h2 class="accordion-header" role="tab" tabindex="0">
-                                Font &amp; Text
+                                All Questions
+                                <a class="expand_module" href="#" aria-expanded="false"><i class="fa fa-chevron-down"></i></a>
+                            </h2>
+                            <ul class="inline_list accordion-content" role="tabpanel">
+                                <li class="faq-setting-where-used">Applied to each question row when collapsed (and to the answer area background).</li>
+                                <li>
+                                    <label for="customization_card_background_color_text">Background</label>
+                                    <input type="text" name="card_background_color" class="faq-spectrum-input" id="customization_card_background_color_text" data-setting="card_background_color" value="<?php echo htmlspecialchars($card_background_color); ?>" placeholder="#ffffff">
+                                    <small class="text-muted" style="display: block; margin-top: 4px;">Card/item background for each Q&amp;A block.</small>
+                                </li>
+                                <li>
+                                    <label for="customization_question_font_size">Font size (px)</label>
+                                    <input type="number" name="question_font_size" id="customization_question_font_size" value="<?php echo htmlspecialchars($question_font_size); ?>" min="12" max="36" oninput="saveCustomizationSettingDebounced('question_font_size', this.value)" placeholder="18">
+                                </li>
+                                <li>
+                                    <label for="customization_question_text_color_text">Text color</label>
+                                    <input type="text" name="question_text_color" class="faq-spectrum-input" id="customization_question_text_color_text" data-setting="question_text_color" value="<?php echo htmlspecialchars($question_text_color); ?>" placeholder="#1f2937">
+                                </li>
+                                <li>
+                                    <label for="customization_card_style">Block style</label>
+                                    <select name="card_style" autocomplete="off" id="customization_card_style" onchange="saveCustomizationSetting('card_style', this.value)">
+                                        <option value="minimal" <?php echo $card_style == 'minimal' ? 'selected' : ''; ?>>Minimal (Clean Lines)</option>
+                                        <option value="shadow" <?php echo $card_style == 'shadow' ? 'selected' : ''; ?>>Shadow</option>
+                                        <option value="elevated" <?php echo $card_style == 'elevated' ? 'selected' : ''; ?>>Elevated (Strong Shadow)</option>
+                                        <option value="bordered" <?php echo $card_style == 'bordered' ? 'selected' : ''; ?>>Bordered</option>
+                                        <option value="simple" <?php echo $card_style == 'simple' ? 'selected' : ''; ?>>Simple (Light Border)</option>
+                                        <option value="flat" <?php echo $card_style == 'flat' ? 'selected' : ''; ?>>Flat (No Border/Shadow)</option>
+                                    </select>
+                                </li>
+                            </ul>
+                        </div>
+                        <!-- Section: Active Question -->
+                        <div class="setting_holder accordion-section">
+                            <h2 class="accordion-header" role="tab" tabindex="0">
+                                Active Question
+                                <a class="expand_module" href="#" aria-expanded="false"><i class="fa fa-chevron-down"></i></a>
+                            </h2>
+                            <ul class="inline_list accordion-content" role="tabpanel">
+                                <li class="faq-setting-where-used">When a question is expanded (active), this color highlights the question row. Text uses contrast (e.g. white on dark).</li>
+                                <li>
+                                    <label for="customization_primary_color_text">Background color</label>
+                                    <input type="text" name="primary_color" class="faq-spectrum-input" id="customization_primary_color_text" data-setting="primary_color" value="<?php echo htmlspecialchars($primary_color); ?>" placeholder="#1e3a8a">
+                                    <small class="text-muted" style="display: block; margin-top: 4px;">Theme/accent; used as active question highlight, borders, and accents.</small>
+                                </li>
+                                <li>
+                                    <label>Font size &amp; text color</label>
+                                    <small class="text-muted" style="display: block;">Active question uses the same font size as All Questions. Text color is auto-contrast (white on dark) for readability.</small>
+                                </li>
+                            </ul>
+                        </div>
+                        <!-- Section: Active Answer -->
+                        <div class="setting_holder accordion-section">
+                            <h2 class="accordion-header" role="tab" tabindex="0">
+                                Active Answer
+                                <a class="expand_module" href="#" aria-expanded="false"><i class="fa fa-chevron-down"></i></a>
+                            </h2>
+                            <ul class="inline_list accordion-content" role="tabpanel">
+                                <li class="faq-setting-where-used">The visible answer area when a question is expanded. Background usually matches the card or stays white.</li>
+                                <li>
+                                    <label for="customization_answer_font_size">Font size (px)</label>
+                                    <input type="number" name="answer_font_size" id="customization_answer_font_size" value="<?php echo htmlspecialchars($answer_font_size); ?>" min="12" max="24" oninput="saveCustomizationSettingDebounced('answer_font_size', this.value)" placeholder="16">
+                                </li>
+                                <li>
+                                    <label for="customization_answer_text_color_text">Text color</label>
+                                    <input type="text" name="answer_text_color" class="faq-spectrum-input" id="customization_answer_text_color_text" data-setting="answer_text_color" value="<?php echo htmlspecialchars($answer_text_color); ?>" placeholder="#1f2937">
+                                </li>
+                            </ul>
+                        </div>
+                        <!-- Section: Font (global) -->
+                        <div class="setting_holder accordion-section">
+                            <h2 class="accordion-header" role="tab" tabindex="0">
+                                Font (all text)
                                 <a class="expand_module" href="#" aria-expanded="false"><i class="fa fa-chevron-down"></i></a>
                             </h2>
                             <ul class="inline_list accordion-content" role="tabpanel">
@@ -4009,64 +4202,7 @@ $design_config = array(
                                         <option value="poppins" <?php echo $font_family == 'poppins' ? 'selected' : ''; ?>>Poppins</option>
                                         <option value="inter" <?php echo $font_family == 'inter' ? 'selected' : ''; ?>>Inter</option>
                                     </select>
-                                </li>
-                                <li>
-                                    <label for="customization_title_font_size">Section heading size (px)</label>
-                                    <input type="number" name="title_font_size" id="customization_title_font_size" value="<?php echo htmlspecialchars($title_font_size); ?>" min="12" max="72" oninput="saveCustomizationSettingDebounced('title_font_size', this.value)" placeholder="32">
-                                </li>
-                                <li>
-                                    <label for="customization_question_font_size">Question text size (px)</label>
-                                    <input type="number" name="question_font_size" id="customization_question_font_size" value="<?php echo htmlspecialchars($question_font_size); ?>" min="12" max="36" oninput="saveCustomizationSettingDebounced('question_font_size', this.value)" placeholder="18">
-                                </li>
-                                <li>
-                                    <label for="customization_answer_font_size">Answer text size (px)</label>
-                                    <input type="number" name="answer_font_size" id="customization_answer_font_size" value="<?php echo htmlspecialchars($answer_font_size); ?>" min="12" max="24" oninput="saveCustomizationSettingDebounced('answer_font_size', this.value)" placeholder="16">
-                                </li>
-                                <li>
-                                    <label for="customization_card_style">FAQ block style</label>
-                                    <select name="card_style" autocomplete="off" id="customization_card_style" onchange="saveCustomizationSetting('card_style', this.value)">
-                                        <option value="minimal" <?php echo $card_style == 'minimal' ? 'selected' : ''; ?>>Minimal (Clean Lines)</option>
-                                        <option value="shadow" <?php echo $card_style == 'shadow' ? 'selected' : ''; ?>>Shadow</option>
-                                        <option value="elevated" <?php echo $card_style == 'elevated' ? 'selected' : ''; ?>>Elevated (Strong Shadow)</option>
-                                        <option value="bordered" <?php echo $card_style == 'bordered' ? 'selected' : ''; ?>>Bordered</option>
-                                        <option value="simple" <?php echo $card_style == 'simple' ? 'selected' : ''; ?>>Simple (Light Border)</option>
-                                        <option value="flat" <?php echo $card_style == 'flat' ? 'selected' : ''; ?>>Flat (No Border/Shadow)</option>
-                                    </select>
-                                    <small class="text-muted" style="display: block; margin-top: 4px;">Applies to the box around each Q&amp;A.</small>
-                                </li>
-                            </ul>
-                        </div>
-                        <!-- Section: Colors -->
-                        <div class="setting_holder accordion-section">
-                            <h2 class="accordion-header" role="tab" tabindex="0">
-                                Colors
-                                <a class="expand_module" href="#" aria-expanded="false"><i class="fa fa-chevron-down"></i></a>
-                            </h2>
-                            <ul class="inline_list accordion-content" role="tabpanel">
-                                <li>
-                                    <label for="customization_primary_color_text">Theme / accent color</label>
-                                    <input type="text" name="primary_color" class="faq-spectrum-input" id="customization_primary_color_text" data-setting="primary_color" value="<?php echo htmlspecialchars($primary_color); ?>" placeholder="#1e3a8a">
-                                </li>
-                                <li>
-                                    <label for="customization_background_color_text">Section background</label>
-                                    <input type="text" name="background_color" class="faq-spectrum-input faq-spectrum-alpha" id="customization_background_color_text" data-setting="background_color" value="<?php echo htmlspecialchars($background_color); ?>" placeholder="rgba(255,255,255,1)">
-                                    <small class="text-muted" style="display: block; margin-top: 4px;">Use opacity in the picker for transparency.</small>
-                                </li>
-                                <li>
-                                    <label for="customization_card_background_color_text">Card / item background</label>
-                                    <input type="text" name="card_background_color" class="faq-spectrum-input" id="customization_card_background_color_text" data-setting="card_background_color" value="<?php echo htmlspecialchars($card_background_color); ?>" placeholder="#ffffff">
-                                </li>
-                                <li>
-                                    <label for="customization_title_text_color_text">Section heading color</label>
-                                    <input type="text" name="title_text_color" class="faq-spectrum-input" id="customization_title_text_color_text" data-setting="title_text_color" value="<?php echo htmlspecialchars($title_text_color); ?>" placeholder="#1f2937">
-                                </li>
-                                <li>
-                                    <label for="customization_question_text_color_text">Question text color</label>
-                                    <input type="text" name="question_text_color" class="faq-spectrum-input" id="customization_question_text_color_text" data-setting="question_text_color" value="<?php echo htmlspecialchars($question_text_color); ?>" placeholder="#1f2937">
-                                </li>
-                                <li>
-                                    <label for="customization_answer_text_color_text">Answer text color</label>
-                                    <input type="text" name="answer_text_color" class="faq-spectrum-input" id="customization_answer_text_color_text" data-setting="answer_text_color" value="<?php echo htmlspecialchars($answer_text_color); ?>" placeholder="#1f2937">
+                                    <small class="text-muted" style="display: block; margin-top: 4px;">Applies to title, questions, and answers.</small>
                                 </li>
                             </ul>
                         </div>
@@ -4250,20 +4386,21 @@ $design_config = array(
 
                 <!-- Templates Section -->
                 <div id="templates_section" style="<?php echo !in_array($active_design, ['minimal', 'split', 'colorful', 'modern', 'simple', 'card', 'classic']) ? 'display: none;' : ''; ?>">
-                    <div class="faq-plugin-section-header premade-templates-section-title" style="margin-top: 24px;">
-                        <h4 class="faq-plugin-section-title">
-                            Pre-Made Design Templates
-                            <span style="background: #10b981; color: white; font-size: 11px; padding: 3px 8px; border-radius: 4px; margin-left: 10px; font-weight: 600;">READY TO USE</span>
-                        </h4>
-                        <p class="text-muted" style="font-size: 14px; margin-top: 8px; margin-bottom: 0;">
-                            Professional, production-ready templates. Some have fixed layouts (only colors customizable), others allow full customization of layout and colors.
+                    <div class="faq-premade-templates-header">
+                        <div class="faq-premade-templates-title-row">
+                            <h4 class="faq-premade-templates-title">Pre-Made Design Templates</h4>
+                            <span class="faq-premade-templates-badge">READY TO USE</span>
+                            <p class="faq-premade-templates-desc">Professional, production-ready templates. Some have fixed layouts (only colors customizable), others allow full customization of layout and colors.</p>
+                        </div>
+                        <p class="faq-premade-templates-color-tip">
+                            <i class="fa fa-info-circle"></i> Click the <strong>colored circle</strong> on a card to change its background color; click the <strong>reset circle</strong> <i class="fa fa-undo"></i> to restore the default.
                         </p>
                     </div>
 
-                    <div class="row">
+                    <div class="faq-templates-grid">
                         <?php foreach ($design_config as $design_key => $design_info): ?>
-                            <div class="col-md-4 col-sm-6" style="margin-bottom: 20px;">
-                                <div class="faq-plugin-card faq-design-card-compact <?php echo $active_design == $design_key ? 'active' : ''; ?>" data-design-preset="<?php echo htmlspecialchars($design_key); ?>">
+                            <div class="faq-template-card-wrap">
+                                <div class="faq-plugin-card faq-design-card-compact faq-template-card <?php echo $active_design == $design_key ? 'active' : ''; ?>" data-design-preset="<?php echo htmlspecialchars($design_key); ?>">
                                     <div class="faq-design-preview" onclick="previewDesign('<?php echo htmlspecialchars($design_key); ?>')">
                                         <div class="faq-design-preview-image">
                                             <img src="<?php echo htmlspecialchars($design_info['preview_image_small']); ?>"
@@ -4281,56 +4418,36 @@ $design_config = array(
                                         </div>
                                     </div>
                                     <div class="faq-design-info">
-                                        <h5 style="margin-bottom: 4px; font-size: 16px;"><strong><?php echo htmlspecialchars($design_info['name']); ?></strong></h5>
-                                        <p class="text-muted" style="font-size: 12px; margin-bottom: 12px; line-height: 1.4;"><?php echo htmlspecialchars($design_info['description']); ?></p>
-
-                                        <?php if (in_array($design_key, ['minimal', 'split', 'colorful', 'modern', 'simple', 'card', 'classic'])):
-                                            $template_bg_key = 'template_bg_' . $design_key;
-                                            $current_bg = isset($design_settings[$template_bg_key]) ? $design_settings[$template_bg_key] : '';
-                                            if (empty($current_bg)) {
-                                                // Set defaults for each template
-                                                $defaults = [
-                                                    'minimal' => '#ffffff',
-                                                    'split' => '#f5f5f0',
-                                                    'colorful' => '#fef3f8',
-                                                    'modern' => '#f8fafc',
-                                                    'simple' => '#ffffff',
-                                                    'card' => '#f1f5f9',
-                                                    'classic' => '#fafafa'
-                                                ];
-                                                $current_bg = $defaults[$design_key];
-                                            }
-                                        ?>
-                                            <div style="margin-bottom: 12px; padding: 10px; background: #f8f9fa; border-radius: 6px; border: 1px solid #e5e7eb;">
-                                                <label style="font-size: 11px; color: #64748b; margin-bottom: 6px; display: block; font-weight: 600;">
-                                                    <i class="fa fa-paint-brush"></i> Background color for this template's FAQ section
-                                                </label>
-                                                <div style="display: flex; gap: 8px; align-items: center; margin-bottom: 8px;">
-                                                    <input type="color"
-                                                        id="template_bg_<?php echo $design_key; ?>"
-                                                        value="<?php echo htmlspecialchars($current_bg); ?>"
-                                                        onchange="saveTemplateBgColor('<?php echo $design_key; ?>', this.value, event)"
-                                                        style="width: 50px; height: 35px; border: 2px solid #e5e7eb; border-radius: 6px; cursor: pointer;">
-                                                    <input type="text"
-                                                        id="template_bg_<?php echo $design_key; ?>_text"
-                                                        value="<?php echo htmlspecialchars($current_bg); ?>"
-                                                        onchange="document.getElementById('template_bg_<?php echo $design_key; ?>').value = this.value; saveTemplateBgColor('<?php echo $design_key; ?>', this.value, event)"
-                                                        onblur="var colorInput = document.getElementById('template_bg_<?php echo $design_key; ?>'); if (colorInput && this.value) { colorInput.value = this.value; saveTemplateBgColor('<?php echo $design_key; ?>', this.value, event); }"
-                                                        oninput="var colorInput = document.getElementById('template_bg_<?php echo $design_key; ?>'); if (colorInput && /^#[0-9A-Fa-f]{6}$/.test(this.value)) { colorInput.value = this.value; saveTemplateBgColor('<?php echo $design_key; ?>', this.value, event); }"
-                                                        placeholder="#ffffff"
-                                                        style="flex: 1; padding: 6px 10px; border: 1px solid #e5e7eb; border-radius: 6px; font-size: 12px; font-family: monospace;">
-                                                </div>
-                                                <button type="button"
-                                                    onclick="resetTemplateBgColor('<?php echo $design_key; ?>', event)"
-                                                    style="width: 100%; padding: 6px 10px; font-size: 11px; background: #fff; border: 1px solid #e5e7eb; border-radius: 4px; color: #64748b; cursor: pointer; transition: all 0.2s;"
-                                                    onmouseover="this.style.background='#f8f9fa'; this.style.borderColor='#cbd5e1';"
-                                                    onmouseout="this.style.background='#fff'; this.style.borderColor='#e5e7eb';">
-                                                    <i class="fa fa-undo"></i> Reset to Default
-                                                </button>
+                                        <div class="faq-template-card-header">
+                                            <div class="faq-template-card-title-line" title="<?php echo htmlspecialchars($design_info['name'] . ' — ' . $design_info['description']); ?>">
+                                                <span class="faq-template-card-title"><?php echo htmlspecialchars($design_info['name']); ?></span>
+                                                <span class="faq-template-card-subtitle"><?php echo htmlspecialchars($design_info['description']); ?></span>
                                             </div>
-                                        <?php endif; ?>
+                                            <?php if (in_array($design_key, ['minimal', 'split', 'colorful', 'modern', 'simple', 'card', 'classic'])):
+                                                $template_bg_key = 'template_bg_' . $design_key;
+                                                $current_bg = isset($design_settings[$template_bg_key]) ? $design_settings[$template_bg_key] : '';
+                                                if (empty($current_bg)) {
+                                                    $defaults = [
+                                                        'minimal' => '#ffffff',
+                                                        'split' => '#f5f5f0',
+                                                        'colorful' => '#fef3f8',
+                                                        'modern' => '#f8fafc',
+                                                        'simple' => '#ffffff',
+                                                        'card' => '#f1f5f9',
+                                                        'classic' => '#fafafa'
+                                                    ];
+                                                    $current_bg = isset($defaults[$design_key]) ? $defaults[$design_key] : '#ffffff';
+                                                }
+                                            ?>
+                                            <div class="faq-template-color-row">
+                                                <input type="text" class="faq-template-bg-spectrum" id="template_bg_<?php echo $design_key; ?>_spectrum" value="<?php echo htmlspecialchars($current_bg); ?>" data-template-key="<?php echo htmlspecialchars($design_key); ?>" style="position:absolute;width:0;height:0;opacity:0;pointer-events:none;">
+                                                <span class="faq-template-bg-swatch" data-template-key="<?php echo htmlspecialchars($design_key); ?>" title="Background color – click to choose" style="background-color:<?php echo htmlspecialchars($current_bg); ?>;"></span>
+                                                <span class="faq-template-bg-reset" data-template-key="<?php echo htmlspecialchars($design_key); ?>" title="Reset to original color"><i class="fa fa-undo"></i></span>
+                                            </div>
+                                            <?php endif; ?>
+                                        </div>
 
-                                        <button class="faq-plugin-btn faq-plugin-btn-primary faq-plugin-btn-sm" onclick="selectDesign('<?php echo htmlspecialchars($design_key); ?>', event)" style="width: 100%; padding: 8px 12px; font-size: 13px;">
+                                        <button class="faq-plugin-btn faq-plugin-btn-primary faq-plugin-btn-sm faq-template-activate-btn" onclick="selectDesign('<?php echo htmlspecialchars($design_key); ?>', event)">
                                             <i class="fa fa-check"></i> <?php echo $active_design == $design_key ? 'Active' : 'Activate'; ?>
                                         </button>
                                     </div>
@@ -4400,23 +4517,29 @@ $design_config = array(
             <div class="faq-plugin-tab-content">
                 <div class="faq-plugin-info-alert faq-tab-info-alert">
                     <i class="fa fa-info-circle"></i> <strong>Manage Questions</strong> – Add, edit, and delete FAQ questions.
-                    Assign questions to multiple groups. If no group is selected, questions default to "Unassigned".
+                    <strong>Select a group first</strong> (dropdown below) to see and manage questions in that group. Assign questions to multiple groups; if no group is selected, questions default to &ldquo;Unassigned&rdquo;.
                     <strong>Filters:</strong> Search by question/answer text, filter by group.
-                    Questions can appear in multiple groups with different priorities (set in Priority tab).
+                    <a href="#" class="faq-link-to-priority" onclick="switchToPriorityTab(); return false;"><i class="fa fa-sort"></i> Set display order for a group &rarr; Set Priority</a>
                 </div>
 
-                <div id="table-header-module" class="faq-table-header-module faq-table-header-module-questions">
-                    <h2 class="faq-table-header-title">Manage Questions</h2>
-                    <div class="faq-table-header-filters">
-                        <input type="text" id="question-search" placeholder="Search questions or answers..." onkeyup="debouncedFilterQuestions()" onblur="hideSearchLoader('question-search')">
-                        <select id="question-group-filter" onchange="filterQuestions(); hideSearchLoader('question-search');">
-                            <option value="0">All Groups</option>
+                <!-- Filters row: above the header, so filters are grouped and don't crowd the title -->
+                <div class="faq-questions-filters-row">
+                    <div class="faq-toolbar-group">
+                        <label class="faq-filter-group-label" for="question-group-filter"><span class="faq-filter-group-label-text">Filter by group</span></label>
+                        <select id="question-group-filter" class="faq-toolbar-select" onchange="filterQuestions(); hideSearchLoader('question-search');" title="Select a group first to see its questions">
+                            <option value="0">-- Select group to filter --</option>
                             <?php foreach ($all_groups as $group): ?>
                                 <option value="<?php echo $group['id']; ?>"><?php echo htmlspecialchars($group['group_name']); ?></option>
                             <?php endforeach; ?>
                         </select>
-                        <label class="faq-table-toolbar-label">Show per page:</label>
-                        <select id="questions-per-page" onchange="changePerPage('questions', this.value)">
+                    </div>
+                    <div class="faq-toolbar-group">
+                        <label class="faq-toolbar-label-inline" for="question-search"><span class="faq-toolbar-label-text">Search</span></label>
+                        <input type="text" id="question-search" class="faq-toolbar-search" placeholder="Questions or answers..." onkeyup="debouncedFilterQuestions()" onblur="hideSearchLoader('question-search')">
+                    </div>
+                    <div class="faq-toolbar-group">
+                        <label class="faq-toolbar-label-inline" for="questions-per-page"><span class="faq-toolbar-label-text">Per page</span></label>
+                        <select id="questions-per-page" class="faq-toolbar-select faq-toolbar-select-sm" onchange="changePerPage('questions', this.value)">
                             <option value="10">10</option>
                             <option value="25" selected>25</option>
                             <option value="50">50</option>
@@ -4424,9 +4547,19 @@ $design_config = array(
                             <option value="all">All</option>
                         </select>
                     </div>
-                    <button class="faq-plugin-btn faq-plugin-btn-primary faq-table-header-btn" onclick="openQuestionModal()">
-                        <i class="fa fa-plus"></i> Add Question
-                    </button>
+                </div>
+
+                <!-- Header: title + actions only (clean, no filters) -->
+                <div id="table-header-module" class="faq-table-header-module faq-table-header-module-questions">
+                    <h2 class="faq-table-header-title">Manage Questions</h2>
+                    <div class="faq-table-header-actions">
+                        <button class="faq-plugin-btn faq-plugin-btn-primary faq-table-header-btn" onclick="openQuestionModal()">
+                            <i class="fa fa-plus"></i> Add Question
+                        </button>
+                        <button class="faq-plugin-btn faq-plugin-btn-secondary faq-table-header-btn" onclick="openIncludeFromGroupModal()" title="Add questions from another group into the selected group">
+                            <i class="fa fa-copy"></i> Include from Group
+                        </button>
+                    </div>
                 </div>
 
                 <!-- Bulk Actions Bar -->
@@ -4459,6 +4592,9 @@ $design_config = array(
                 <div id="container-questions">
                     <?php echo render_questions_table($db, 1, 10, false); ?>
                 </div>
+                <p class="faq-questions-priority-link">
+                    <a href="#" class="faq-link-to-priority" onclick="switchToPriorityTab(); return false;"><i class="fa fa-sort"></i> Set display order for questions in a group &rarr; <strong>Set Priority</strong></a>
+                </p>
             </div>
         </div>
 
@@ -4666,6 +4802,45 @@ $design_config = array(
             <div class="faq-plugin-modal-footer">
                 <button type="button" class="faq-plugin-btn faq-plugin-btn-secondary" onclick="closeGroupModal()">Cancel</button>
                 <button type="submit" form="bd-faq-group-form" class="faq-plugin-btn faq-plugin-btn-primary">Save Group</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="modal fade faq-plugin-modal bd-faq-modal" id="bd-faq-include-from-group-modal" tabindex="-1" role="dialog" aria-labelledby="bd-faq-include-from-group-label" data-backdrop="static" data-keyboard="false">
+    <div class="faq-plugin-modal-dialog bd-faq-modal-dialog" role="document">
+        <div class="faq-plugin-modal-content bd-faq-modal-content">
+            <div class="faq-plugin-modal-header bd-faq-modal-header">
+                <h5 class="faq-plugin-modal-title bd-faq-modal-title" id="bd-faq-include-from-group-label">Include Questions from Another Group</h5>
+                <button type="button" class="faq-plugin-modal-close bd-faq-modal-close" onclick="closeIncludeFromGroupModal()" aria-label="Close">
+                    <span aria-hidden="true">&times;</span>
+                </button>
+            </div>
+            <div class="faq-plugin-modal-body">
+                <p id="include-from-group-target-hint" class="text-muted" style="font-size: 13px; margin-bottom: 12px;"></p>
+                <div class="form-group">
+                    <label class="faq-plugin-label">Source group (questions to copy from)</label>
+                    <select class="faq-plugin-select" id="include-from-group-source" style="width: 100%;">
+                        <option value="">-- Select group --</option>
+                        <?php foreach ($all_groups as $group): ?>
+                            <?php if (strtolower(trim($group['group_slug'] ?? '')) !== 'unassigned'): ?>
+                                <option value="<?php echo $group['id']; ?>"><?php echo htmlspecialchars($group['group_name']); ?></option>
+                            <?php endif; ?>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <button type="button" class="faq-plugin-btn faq-plugin-btn-secondary" onclick="loadIncludeFromGroupQuestions()" style="margin-bottom: 12px;">
+                    <i class="fa fa-refresh"></i> Load questions
+                </button>
+                <div id="include-from-group-list" style="max-height: 280px; overflow-y: auto; border: 1px solid #e5e9f0; border-radius: 8px; padding: 12px; background: #f8fafc;">
+                    <p class="text-muted" style="margin: 0; font-size: 13px;">Select a source group and click Load questions.</p>
+                </div>
+            </div>
+            <div class="faq-plugin-modal-footer">
+                <button type="button" class="faq-plugin-btn faq-plugin-btn-secondary" onclick="closeIncludeFromGroupModal()">Cancel</button>
+                <button type="button" class="faq-plugin-btn faq-plugin-btn-primary" id="include-from-group-apply-btn" onclick="applyIncludeFromGroup()" disabled>
+                    <i class="fa fa-plus"></i> Add selected to group
+                </button>
             </div>
         </div>
     </div>
@@ -6219,8 +6394,6 @@ $design_config = array(
 
         var settingKey = 'template_bg_' + templateKey;
 
-        $('#template_bg_' + templateKey + '_text').val(colorValue);
-
         try {
             const response = await sendAjax('save_design_setting', {
                 setting_key: settingKey,
@@ -6261,8 +6434,9 @@ $design_config = array(
             return;
         }
 
-        $('#template_bg_' + templateKey).val(defaultColor);
-        $('#template_bg_' + templateKey + '_text').val(defaultColor);
+        var $spec = $('#template_bg_' + templateKey + '_spectrum');
+        if ($spec.length && $spec.spectrum) $spec.spectrum('set', defaultColor);
+        $('.faq-template-bg-swatch[data-template-key="' + templateKey + '"]').css('background-color', defaultColor);
 
         var settingKey = 'template_bg_' + templateKey;
         
@@ -6937,6 +7111,91 @@ $design_config = array(
         $('.modal-backdrop').remove();
     }
 
+    window.switchToPriorityTab = function() {
+        var $tab = $('a[data-toggle="tab"][href="#tab-priority"]');
+        if ($tab.length) $tab.tab('show');
+    };
+
+    window.openIncludeFromGroupModal = function() {
+        var targetId = $('#question-group-filter').val() || '0';
+        targetId = parseInt(targetId, 10);
+        var targetName = $('#question-group-filter option:selected').text() || '';
+        var $hint = $('#include-from-group-target-hint');
+        var $applyBtn = $('#include-from-group-apply-btn');
+        if (targetId <= 0 || targetName.indexOf('Select') !== -1) {
+            $hint.html('<i class="fa fa-exclamation-circle"></i> <strong>Select a group first</strong> using the &ldquo;Filter by group&rdquo; dropdown above. That group will receive the questions you add here.');
+            $applyBtn.prop('disabled', true);
+        } else {
+            $hint.html('Adding questions into group: <strong>' + $('<div>').text(targetName).html() + '</strong>');
+            $applyBtn.prop('disabled', false);
+        }
+        $('#include-from-group-source').val('');
+        $('#include-from-group-list').html('<p class="text-muted" style="margin: 0; font-size: 13px;">Select a source group and click Load questions.</p>');
+        $('#bd-faq-include-from-group-modal').modal({ backdrop: 'static', keyboard: false, show: true });
+    };
+
+    window.closeIncludeFromGroupModal = function() {
+        $('#bd-faq-include-from-group-modal').modal('hide');
+    };
+
+    window.loadIncludeFromGroupQuestions = function() {
+        var sourceId = $('#include-from-group-source').val();
+        if (!sourceId) {
+            showToast('error', 'Select a source group first');
+            return;
+        }
+        var $list = $('#include-from-group-list');
+        $list.html('<p class="text-muted"><i class="fa fa-spinner fa-spin"></i> Loading…</p>');
+        sendAjax('get_group_questions_list', { group_id: sourceId }, function(response) {
+            if (response.status !== 'success' || !response.questions || !response.questions.length) {
+                $list.html('<p class="text-muted" style="margin: 0;">No questions in this group.</p>');
+                return;
+            }
+            var html = '<div class="faq-include-checkboxes">';
+            response.questions.forEach(function(q) {
+                var txt = (q.question || '').substring(0, 120);
+                if ((q.question || '').length > 120) txt += '…';
+                html += '<label class="faq-include-check-item"><input type="checkbox" class="include-q-check" value="' + q.id + '"> <span>' + $('<div>').text(txt).html() + '</span></label>';
+            });
+            html += '</div>';
+            $list.html(html);
+        });
+    };
+
+    window.applyIncludeFromGroup = function() {
+        var targetId = $('#question-group-filter').val() || '0';
+        targetId = parseInt(targetId, 10);
+        if (targetId <= 0) {
+            showToast('error', 'Select a group in the filter above first');
+            return;
+        }
+        var ids = [];
+        $('#include-from-group-list .include-q-check:checked').each(function() {
+            ids.push($(this).val());
+        });
+        if (ids.length === 0) {
+            showToast('error', 'Select at least one question');
+            return;
+        }
+        var perPage = $('#questions-per-page').val() || '25';
+        var showAll = perPage === 'all' ? '1' : '0';
+        sendAjax('include_questions_from_group', {
+            target_group_id: targetId,
+            question_ids: ids,
+            page: 1,
+            per_page: perPage,
+            show_all: showAll
+        }, function(response) {
+            if (response.status === 'success') {
+                showToast('success', response.message || 'Questions added');
+                if (typeof filterQuestions === 'function') filterQuestions();
+                closeIncludeFromGroupModal();
+            } else {
+                showToast('error', response.message || 'Failed to add questions');
+            }
+        });
+    };
+
     function editGroup(groupDataStr) {
         try {
             if (!groupDataStr) {
@@ -7057,7 +7316,7 @@ $design_config = array(
                 var selectedValue = $questionFilter.val();
 
                 $questionFilter.empty();
-                $questionFilter.append('<option value="0">All Groups</option>');
+                $questionFilter.append('<option value="0">-- Select group to filter --</option>');
 
                 response.groups.forEach(function(group) {
                     $questionFilter.append('<option value="' + group.id + '">' +
@@ -7196,10 +7455,26 @@ $design_config = array(
         }, 400);
     }
 
+    function showQuestionsSelectGroupPlaceholder() {
+        var html = '<div class="faq-questions-select-group-placeholder">' +
+            '<div class="faq-questions-placeholder-icon"><i class="fa fa-filter"></i></div>' +
+            '<p class="faq-questions-placeholder-title">Select a group to view questions</p>' +
+            '<p class="faq-questions-placeholder-text">Use the <strong>Filter by group</strong> dropdown above to choose a group. Questions for that group will appear here.</p>' +
+            '</div>';
+        $('#container-questions').html(html);
+    }
+
     function filterQuestions() {
         var search = $('#question-search').val();
         var groupFilter = $('#question-group-filter').val();
         paginationState.questions.page = 1;
+
+        // Require a group to be selected before showing any results
+        if (!groupFilter || groupFilter === '0') {
+            hideSearchLoader('question-search');
+            showQuestionsSelectGroupPlaceholder();
+            return;
+        }
 
         var state = paginationState.questions || {
             page: 1,
@@ -7207,23 +7482,18 @@ $design_config = array(
             show_all: false
         };
         
-        // Show search loader if searching
         if (search) {
             showSearchLoader('question-search');
         }
         
-        // Validate group filter exists in dropdown before filtering
-        if (groupFilter && groupFilter !== '0') {
-            var $groupFilter = $('#question-group-filter');
-            var optionExists = $groupFilter.find('option[value="' + groupFilter + '"]').length > 0;
-            if (!optionExists) {
-                // Group might not be loaded yet, wait a bit and retry
-                hideSearchLoader('question-search');
-                setTimeout(function() {
-                    filterQuestions();
-                }, 300);
-                return;
-            }
+        var $groupFilter = $('#question-group-filter');
+        var optionExists = $groupFilter.find('option[value="' + groupFilter + '"]').length > 0;
+        if (!optionExists) {
+            hideSearchLoader('question-search');
+            setTimeout(function() {
+                filterQuestions();
+            }, 300);
+            return;
         }
         
         sendAjax('get_filtered_questions', {
@@ -7238,7 +7508,6 @@ $design_config = array(
                 $('#container-questions').html(response.html_questions);
             } else if (response && response.status === 'error') {
                 console.error('Error filtering questions:', response.message);
-                // If error is due to invalid group, refresh dropdowns and retry
                 if (response.message && (response.message.includes('group') || response.message.includes('invalid'))) {
                     refreshGroupsDropdowns().then(function() {
                         setTimeout(function() {
@@ -8797,6 +9066,9 @@ $design_config = array(
                     var target = $(e.target).attr('href');
                     var isDesign = (target === '#tab-design');
                     $tabContainer.toggleClass('faq-design-tab-active', isDesign);
+                    if (target === '#tab-questions' && typeof filterQuestions === 'function') {
+                        filterQuestions();
+                    }
                     var $preview = $('.faq-custom-layout-preview');
                     $preview.each(function() {
                         var el = this;
@@ -8829,6 +9101,9 @@ $design_config = array(
         setActiveByVisiblePane();
         setTimeout(setActiveByVisiblePane, 350);
         setTimeout(setActiveByVisiblePane, 1000);
+        if ($('#container-questions').length && $('#question-group-filter').length && ($('#question-group-filter').val() === '0' || $('#question-group-filter').val() === '')) {
+            showQuestionsSelectGroupPlaceholder();
+        }
 
         $('#toggle_advanced_settings_btn').on('click', function(e) {
             e.preventDefault();
