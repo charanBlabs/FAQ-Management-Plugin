@@ -203,7 +203,8 @@
 .profile-tabs:has(#tab-priority.active) .faq-custom-layout-preview,
 .profile-tabs:has(#tab-groups.active) .faq-custom-layout-preview,
 .profile-tabs:has(#tab-questions.active) .faq-custom-layout-preview,
-.profile-tabs:has(#tab-assignments.active) .faq-custom-layout-preview {
+.profile-tabs:has(#tab-assignments.active) .faq-custom-layout-preview,
+.profile-tabs:has(#tab-help.active) .faq-custom-layout-preview {
 	display: none !important;
 	visibility: hidden !important;
 	height: 0 !important;
@@ -1016,6 +1017,23 @@
 	color: #333;
 	display: block;
 }
+/* Keep assignment modal checkbox rows on one line in add/edit mode */
+#assignmentModal .faq-assignment-inline-check {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+#assignmentModal .faq-assignment-inline-check .form-check-input {
+	position: static;
+	float: none;
+	margin: 0 !important;
+	flex: 0 0 auto;
+}
+#assignmentModal .faq-assignment-inline-check .form-check-label {
+	display: inline-flex !important;
+	align-items: center;
+	margin: 0 !important;
+}
 .faq-plugin-modal-body .faq-plugin-input,
 .faq-plugin-modal-body .faq-plugin-select {
 	padding: 8px 12px !important;
@@ -1098,9 +1116,10 @@
 }
 /* Page design modal – keep compact but allow scroll */
 #pageDesignModal .faq-plugin-modal-dialog {
-	max-width: 720px;
+	width: 80vw;
+	max-width: 80vw;
 }
-#pageDesignModal .faq-plugin-modal-body {
+#pageDesignModal.page-design-expanded .faq-plugin-modal-body {
 	max-height: 65vh;
 	padding: 12px 15px;
 }
@@ -1473,6 +1492,46 @@
 	opacity: 0.9;
 }
 
+.faq-template-typography-row {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin: 0 0 8px 0;
+}
+
+.faq-template-typography-label {
+	margin: 0;
+	font-size: 12px;
+	font-weight: 600;
+	color: #475569;
+	white-space: nowrap;
+}
+
+.faq-template-typography-select {
+	min-width: 170px;
+	max-width: 240px;
+	height: 38px;
+	padding: 4px 8px;
+	font-size: 12px;
+}
+.faq-template-typography-row .faq-plugin-btn {
+	height: 38px;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	padding: 0 12px;
+	white-space: nowrap;
+}
+.faq-template-typography-row .faq-plugin-btn i {
+	margin: 0;
+}
+.faq-help-topic-btn.active {
+	background: #334155;
+	color: #fff;
+	border-color: #334155;
+}
+
 .faq-link-to-priority {
 	color: #337ab7;
 	text-decoration: none;
@@ -1673,8 +1732,8 @@
 }
 
 .faq-template-bg-reset {
-	width: 22px;
-	height: 22px;
+	width: 28px;
+	height: 28px;
 	border-radius: 50%;
 	border: 1px dashed #ccc;
 	background: #fff;
@@ -1691,6 +1750,44 @@
 .faq-template-bg-reset:hover {
 	border-color: #337ab7;
 	color: #337ab7;
+}
+.faq-template-color-row .sp-replacer:not(.faq-template-grid-tpl-replacer) {
+	display: none !important;
+}
+.faq-template-grid-tpl-replacer.sp-replacer {
+	display: inline-block !important;
+	border: none;
+	background: transparent;
+	padding: 0;
+	min-height: 0;
+	border-radius: 0;
+	cursor: pointer;
+}
+
+.faq-template-grid-tpl-replacer.sp-replacer.sp-light {
+	padding: 2px !important;
+	width: 28px !important;
+	height: 28px !important;
+	margin-bottom: 0 !important;
+}
+.faq-template-grid-tpl-replacer .sp-preview {
+	width: 22px;
+	height: 22px;
+	border-radius: 50%;
+	border: 1px solid #ccc;
+	display: block;
+}
+.faq-template-grid-tpl-replacer .sp-dd {
+	display: none !important;
+}
+.faq-template-color-row .faq-template-grid-tpl-replacer {
+	order: -1;
+}
+.faq-template-color-row .faq-template-grid-tpl-replacer + .faq-template-bg-swatch {
+	display: none;
+}
+.faq-template-grid-tpl-spectrum.sp-container {
+	z-index: 10020 !important;
 }
 
 /* B3-style primary button */
@@ -2002,7 +2099,7 @@
 }
 .faq-live-preview-title {
 	margin: 0;
-	padding: 12px 16px;
+	padding: 0 16px;
 	font-size: 15px;
 	font-weight: 600;
 	color: #1a202c;
@@ -2475,6 +2572,24 @@
 .faq-plugin-container .sp-dd {
 	padding: 5px;
 }
+.faq-plugin-container .sp-replacer.faq-template-grid-tpl-replacer {
+	display: inline-block !important;
+	border: none;
+	background: transparent;
+	padding: 0;
+	min-height: 0;
+	border-radius: 0;
+}
+.faq-plugin-container .sp-replacer.faq-template-grid-tpl-replacer .sp-preview {
+	width: 22px;
+	height: 22px;
+	border-radius: 50%;
+	border: 1px solid #ccc;
+	display: block;
+}
+.faq-plugin-container .sp-replacer.faq-template-grid-tpl-replacer .sp-dd {
+	display: none !important;
+}
 
 /* Reset design row: no overflow, wraps on narrow screens */
 .faq-plugin-container .faq-reset-design-row {
@@ -2671,6 +2786,8 @@
     padding: 12px 14px;
     background: #ffffff;
 }
+
+
 
 
 
@@ -2972,5 +3089,545 @@
 	}
 	.faq-plugin-container .accordion .input-group .faq-plugin-btn {
 		border-radius: 6px;
+	}
+}
+
+/* Page Design Modal: wider width + settings/preview split (same as Design tab) */
+#pageDesignModal.page-design-expanded .faq-page-design-modal-dialog {
+	width: 80vw !important;
+	max-width: 80vw !important;
+	margin: 0 auto !important;
+}
+#pageDesignModal.page-design-expanded .faq-plugin-modal-content {
+	height: 88vh;
+	display: flex;
+	flex-direction: column;
+}
+#pageDesignModal.page-design-expanded .faq-plugin-modal-body {
+	flex: 1 1 auto;
+	max-height: none !important;
+	overflow: hidden;
+	display: flex;
+	flex-direction: column;
+}
+#pageDesignModal.page-design-expanded .faq-page-design-modal-body .faq-page-design-form-with-preview {
+	display: flex;
+	gap: 24px;
+	align-items: flex-start;
+	align-content: flex-start;
+	flex-wrap: wrap;
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow: hidden;
+}
+/* Page title + Custom/Templates switch inline (same as Design tab) */
+.faq-page-design-title-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 16px;
+	flex-wrap: wrap;
+	width: 100%;
+	padding-bottom: 16px;
+	border-bottom: 1px solid #e5e9f0;
+}
+.faq-page-design-page-name {
+	margin: 0;
+	font-size: 14px;
+	color: #64748b;
+	flex: 1;
+	min-width: 0;
+}
+.faq-page-design-switch.faq-design-toggle-inline {
+	flex-shrink: 0;
+}
+.faq-page-design-switch .faq-toggle-opt {
+	font-size: 12px;
+	font-weight: 600;
+	transition: opacity 0.2s;
+}
+.faq-page-design-switch .faq-toggle-opt-alt {
+	color: #10b981;
+}
+.faq-page-design-top-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 16px;
+	flex-wrap: wrap;
+	width: 100%;
+	margin-bottom: 14px;
+	padding-bottom: 12px;
+	border-bottom: 1px solid #e5e9f0;
+}
+.faq-page-design-override-check {
+	margin: 0;
+	flex-shrink: 0;
+}
+.faq-page-design-top-meta {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 14px;
+	flex: 1;
+	min-width: 0;
+}
+.faq-page-design-top-meta.is-disabled {
+	opacity: 0.55;
+	pointer-events: none;
+}
+.faq-page-design-top-meta .faq-page-design-page-name {
+	margin: 0;
+	text-align: right;
+}
+.faq-page-design-modal-body .faq-page-design-settings-col {
+	flex: 0 0 calc(40% - 12px);
+	max-width: calc(40% - 12px);
+	min-width: 0;
+	max-height: 100%;
+	overflow-y: auto;
+	padding-right: 2px;
+}
+.faq-page-design-modal-body .faq-page-design-custom-accordion .setting_holder {
+	margin: 0 0 8px 0;
+}
+#pageDesignModal .faq-page-design-custom-accordion .accordion-section {
+	border-radius: 4px;
+	overflow: hidden;
+	box-shadow: 0 0 0 1px inset #dadee2;
+	background: #f5f7fa;
+}
+#pageDesignModal .faq-page-design-custom-accordion .accordion-header {
+	margin: 0;
+	padding: 10px 12px;
+	font-size: 14px;
+	font-weight: 600;
+	color: #1a202c;
+	background: transparent;
+	cursor: pointer;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	user-select: none;
+	border: none;
+	width: 100%;
+	text-align: left;
+}
+#pageDesignModal .faq-page-design-custom-accordion .accordion-header:hover {
+	background: rgba(0, 0, 0, 0.04);
+}
+#pageDesignModal .faq-page-design-custom-accordion .accordion-header .expand_module {
+	background: #34495e;
+	border-radius: 50px;
+	color: #fff !important;
+	padding: 4px;
+	text-decoration: none;
+	font-size: 11px;
+	line-height: 1;
+}
+#pageDesignModal .faq-page-design-custom-accordion .inline_list.accordion-content {
+	list-style: none;
+	margin: 0;
+	padding: 0 20px;
+	background: #f5f7fa;
+	box-sizing: border-box;
+	max-height: 0;
+	overflow: hidden;
+	transition: max-height 300ms ease 0ms, padding 300ms ease 0ms;
+}
+#pageDesignModal .faq-page-design-custom-accordion .inline_list.accordion-content.is-open {
+	max-height: 2000px;
+	padding: 8px 12px;
+}
+#pageDesignModal .faq-page-design-custom-accordion .inline_list.accordion-content li {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: block;
+	min-width: 0;
+}
+#pageDesignModal .faq-page-design-custom-accordion .inline_list.accordion-content li {
+	padding: 8px 10px;
+}
+#pageDesignModal .faq-page-design-custom-accordion .row {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 8px 10px;
+	margin: 0;
+}
+#pageDesignModal .faq-page-design-custom-accordion .row::before,
+#pageDesignModal .faq-page-design-custom-accordion .row::after,
+#pageDesignModal .faq-page-design-custom-accordion .row:before,
+#pageDesignModal .faq-page-design-custom-accordion .row:after {
+	content: none !important;
+	display: none !important;
+}
+#pageDesignModal .faq-page-design-custom-accordion .row > [class*="col-"] {
+	float: none;
+	width: auto;
+	padding-left: 0;
+	padding-right: 0;
+	margin-bottom: 0 !important;
+	min-width: 0;
+}
+#pageDesignModal .faq-page-design-custom-accordion .faq-plugin-label {
+	font-size: 12px;
+	font-weight: 600;
+	letter-spacing: 0;
+	text-transform: none;
+	margin-bottom: 4px;
+	line-height: 1.3;
+}
+#pageDesignModal .faq-page-design-custom-accordion .faq-plugin-input,
+#pageDesignModal .faq-page-design-custom-accordion .faq-plugin-select,
+#pageDesignModal .faq-page-design-custom-accordion .faq-spectrum-input {
+	width: 100% !important;
+	max-width: 100% !important;
+	min-width: 0;
+}
+#pageDesignModal .faq-page-design-custom-accordion #page_design_default_text_color_row {
+	grid-column: 1 / -1;
+}
+.faq-page-design-modal-body .faq-page-design-preview-col {
+	flex: 0 0 calc(60% - 12px);
+	min-width: 320px;
+	max-width: calc(60% - 12px);
+	max-height: 100%;
+	overflow-y: auto;
+	position: sticky;
+	top: 0;
+}
+/* Override OFF: use default modal sizing */
+#pageDesignModal:not(.page-design-expanded) .faq-page-design-modal-dialog {
+	width: auto !important;
+	max-width: 560px !important;
+}
+#pageDesignModal:not(.page-design-expanded) .faq-plugin-modal-content {
+	height: auto;
+	display: block;
+}
+#pageDesignModal:not(.page-design-expanded) .faq-plugin-modal-body {
+	display: block;
+	overflow-y: auto;
+	max-height: calc(100vh - 180px) !important;
+}
+#pageDesignModal:not(.page-design-expanded) #page_design_form_wrap {
+	display: none !important;
+}
+#pageDesignModal.page-design-expanded #page_design_form_wrap {
+	display: flex !important;
+}
+/* Override ON: fixed, larger responsive modal */
+#pageDesignModal.page-design-expanded .faq-page-design-modal-dialog {
+	width: 80vw !important;
+	max-width: 80vw !important;
+}
+#pageDesignModal.page-design-expanded .faq-plugin-modal-content {
+	height: 88vh;
+	display: flex;
+	flex-direction: column;
+}
+#pageDesignModal.page-design-expanded .faq-plugin-modal-body {
+	flex: 1 1 auto;
+	max-height: none !important;
+	overflow: hidden;
+	display: flex;
+	flex-direction: column;
+}
+/* Page Design modal only: Templates mode = full width premade, hide left sidebar */
+#pageDesignModal .faq-page-design-form-with-preview.faq-page-design-mode-templates .faq-page-design-settings-col {
+	display: none !important;
+}
+#pageDesignModal .faq-page-design-form-with-preview.faq-page-design-mode-templates .faq-page-design-preview-col {
+	flex: 1 1 100% !important;
+	max-width: 100% !important;
+	min-width: 0;
+}
+.faq-page-design-modal-body .faq-page-design-live-preview,
+.faq-page-design-modal-body .faq-page-design-premade-preview {
+	background: #f8fafc;
+	border: 1px solid #e5e9f0;
+	border-radius: 12px;
+	padding: 16px;
+	min-height: 340px;
+}
+.faq-page-design-modal-body .faq-page-design-live-preview .faq-live-preview-title,
+.faq-page-design-modal-body .faq-page-design-premade-preview .faq-live-preview-title {
+	margin: 0 0 12px 0;
+	font-size: 14px;
+	color: #334155;
+}
+.faq-page-design-premade-title-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px 12px;
+	flex-wrap: wrap;
+	padding-bottom: 8px;
+	border-bottom: 1px solid #e2e8f0;
+	margin-bottom: 8px !important;
+}
+.faq-page-design-premade-title-left {
+	display: inline-flex;
+	align-items: center;
+	gap: 10px;
+}
+.faq-page-design-premade-title-right {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+}
+.faq-page-design-copy-source {
+	min-width: 220px;
+	max-width: 280px;
+}
+.faq-page-design-premade-inline-tip {
+	font-size: 12px;
+	font-weight: 400;
+	color: #64748b;
+	line-height: 1.4;
+	margin: 0 0 10px 0;
+}
+.faq-page-design-premade-controls {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin: 0 0 12px 0;
+	padding-bottom: 8px;
+	border-bottom: 1px solid #edf2f7;
+}
+.faq-page-design-modal-body .faq-live-preview-content {
+	min-height: 320px;
+	background: #fff;
+	border-radius: 8px;
+	border: 1px solid #e2e8f0;
+	overflow: hidden;
+}
+.faq-page-design-modal-body .faq-live-preview-content .faq-live-preview-iframe {
+	width: 100%;
+	min-height: 360px;
+	border: none;
+	display: block;
+}
+/* Premade templates box: same design as Design tab, max width */
+.faq-page-design-premade-preview .faq-page-design-templates-grid,
+.faq-page-design-premade-preview .faq-templates-grid {
+	display: grid;
+	grid-template-columns: repeat(4, 1fr);
+	gap: 12px;
+	width: 100%;
+	max-width: 100%;
+	margin-bottom: 0;
+}
+@media (max-width: 1200px) {
+	.faq-page-design-premade-preview .faq-templates-grid { grid-template-columns: repeat(3, 1fr); }
+}
+@media (max-width: 768px) {
+	.faq-page-design-premade-preview .faq-templates-grid { grid-template-columns: repeat(2, 1fr); }
+	.faq-page-design-premade-title-right,
+	.faq-page-design-copy-tools {
+		width: 100%;
+		justify-content: flex-start;
+	}
+	.faq-page-design-copy-source {
+		min-width: 180px;
+		max-width: 100%;
+	}
+}
+.faq-page-design-modal-body .faq-page-design-template-card .faq-design-preview {
+	min-height: 140px;
+	cursor: pointer;
+}
+.faq-page-design-modal-body .faq-page-design-template-card .faq-design-preview-image {
+	height: 140px;
+}
+.faq-page-design-modal-body .faq-page-design-template-card.active .faq-design-preview {
+	border-color: #337ab7;
+	box-shadow: 0 0 0 2px rgba(51, 122, 183, 0.35);
+}
+.faq-page-design-modal-body .faq-page-design-template-card.active {
+	border-color: #337ab7;
+	background: #f5f5f5;
+}
+/* Page Design Modal: Spectrum color picker same as Design tab */
+#pageDesignModal .faq-spectrum-input,
+#pageDesignModal .page-design-template-bg {
+	width: 60px;
+	min-width: 60px;
+	max-width: 100%;
+}
+#pageDesignModal .sp-container.faq-page-design-tpl-spectrum {
+	z-index: 2000 !important;
+}
+#pageDesignModal .sp-replacer {
+	border: 2px solid #e5e9f0;
+	border-radius: 8px;
+	min-height: 40px;
+}
+/* Page Design modal: hide default Spectrum replacer in template row except when using our circle replacer */
+#pageDesignModal .faq-template-color-row .sp-replacer:not(.faq-page-design-tpl-replacer) {
+	display: none !important;
+}
+/* Premade template color: use sp-preview with custom class as circle */
+#pageDesignModal .faq-page-design-tpl-replacer.sp-replacer {
+	display: inline-block !important;
+	border: none;
+	background: transparent;
+	padding: 0;
+	min-height: 0;
+	border-radius: 0;
+	cursor: pointer;
+}
+#pageDesignModal .faq-page-design-tpl-replacer .sp-preview {
+	width: 22px;
+	height: 22px;
+	border-radius: 50%;
+	border: 1px solid #ccc;
+	display: block;
+}
+#pageDesignModal .faq-page-design-tpl-replacer .sp-dd {
+	display: none !important;
+}
+#pageDesignModal .sp-dd {
+	padding: 5px;
+}
+/* Spectrum picker for Page Design modal: appended to body so it is never clipped; stack above modal */
+.faq-page-design-spectrum-container.sp-container,
+.faq-page-design-tpl-spectrum.sp-container {
+	z-index: 10050 !important;
+}
+#pageDesignModal .faq-template-color-row {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	flex-shrink: 0;
+	position: relative;
+}
+#pageDesignModal .faq-template-color-row .faq-page-design-tpl-replacer {
+	order: -1;
+}
+
+#pageDesignModal .faq-page-design-tpl-replacer.sp-replacer.sp-light {
+	padding: 2px !important;
+	width: 28px !important;
+	height: 28px !important;
+	margin-bottom: 0 !important;
+}
+#pageDesignModal .faq-template-bg-swatch {
+	width: 22px;
+	height: 22px;
+	border-radius: 50%;
+	border: 1px solid #ccc;
+	cursor: pointer;
+	flex-shrink: 0;
+}
+#pageDesignModal .faq-template-bg-reset {
+	width: 28px;
+	height: 28px;
+	border-radius: 50%;
+	border: 1px dashed #ccc;
+	background: #fff;
+	cursor: pointer;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	color: #777;
+	font-size: 10px;
+}
+#pageDesignModal .faq-page-design-bg-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+}
+#pageDesignModal .faq-page-design-bg-row .faq-plugin-label {
+	font-size: 12px;
+}
+@media (max-width: 900px) {
+	#pageDesignModal .faq-plugin-modal-content {
+		height: 75vh;
+	}
+	.faq-page-design-top-row {
+		align-items: flex-start;
+	}
+	.faq-page-design-top-meta {
+		flex: 1 1 100%;
+		justify-content: space-between;
+	}
+	.faq-page-design-top-meta .faq-page-design-page-name {
+		text-align: left;
+	}
+	#pageDesignModal .faq-plugin-modal-body {
+		overflow-y: auto;
+	}
+	.faq-page-design-modal-body .faq-page-design-form-with-preview {
+		overflow: visible;
+	}
+	.faq-page-design-modal-body .faq-page-design-settings-col {
+		flex: 1 1 100%;
+		max-width: 100%;
+		max-height: none;
+		overflow: visible;
+	}
+	.faq-page-design-modal-body .faq-page-design-preview-col {
+		flex: 1 1 100%;
+		max-width: 100%;
+		max-height: none;
+		overflow: visible;
+		position: static;
+	}
+	#pageDesignModal .faq-page-design-custom-accordion .row {
+		grid-template-columns: 1fr;
+	}
+}
+
+/* Small laptop hardening (short viewport height): prevent modal/body overflow */
+@media (max-height: 820px) {
+	.faq-plugin-modal.in,
+	.faq-plugin-modal.show {
+		align-items: flex-start;
+		padding: 10px 0;
+	}
+	.faq-plugin-modal-body {
+		max-height: calc(100vh - 150px);
+	}
+	.faq-table-viewport {
+		max-height: 62vh;
+		min-height: 280px;
+	}
+	.faq-custom-layout-preview {
+		position: static;
+		top: auto;
+	}
+	.faq-live-preview-content {
+		min-height: 44vh;
+	}
+	.faq-live-preview-content .faq-live-preview-iframe {
+		min-height: 320px;
+	}
+	#pageDesignModal.page-design-expanded .faq-plugin-modal-content {
+		height: 84vh;
+	}
+	.faq-page-design-modal-body .faq-live-preview-content {
+		min-height: 240px;
+	}
+	.faq-page-design-modal-body .faq-live-preview-content .faq-live-preview-iframe {
+		min-height: 280px;
+	}
+}
+
+/* Extra-short heights */
+@media (max-height: 700px) {
+	.faq-plugin-modal-body {
+		max-height: calc(100vh - 130px);
+	}
+	#pageDesignModal.page-design-expanded .faq-plugin-modal-content {
+		height: 88vh;
+	}
+	.faq-live-preview-content .faq-live-preview-iframe {
+		min-height: 260px;
 	}
 }

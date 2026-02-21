@@ -154,20 +154,20 @@ if (empty($assignments)) {
 // FETCH QUESTIONS FOR EACH GROUP
 // ============================================
 $groups_with_questions = array();
-$merge_groups_enabled = false;
+$merge_groups_enabled = !empty($assignments);
 $merged_questions = array();
 $merged_group_info = null;
 
-// Check if any assignment has merge_groups enabled
+// Merge only when ALL assignment rows on this page are explicitly marked as merged.
+// This avoids accidental "everything collapsed into one design" when rows are mixed.
 foreach ($assignments as $assignment) {
-    if (isset($assignment['merge_groups']) && $assignment['merge_groups'] == 1) {
-        $merge_groups_enabled = true;
-        // Use the first assignment's title/subtitle for merged display
-        if (!$merged_group_info) {
-            $merged_group_info = $assignment;
-        }
+    if (!isset($assignment['merge_groups']) || intval($assignment['merge_groups']) !== 1) {
+        $merge_groups_enabled = false;
         break;
     }
+}
+if ($merge_groups_enabled && !empty($assignments)) {
+    $merged_group_info = $assignments[0];
 }
 
 foreach ($assignments as $assignment) {
@@ -404,6 +404,48 @@ if (!function_exists('getWebsiteColorDefaults')) {
     }
 }
 
+if (!function_exists('faq_renderer_parse_color_rgb')) {
+    function faq_renderer_parse_color_rgb($color)
+    {
+        $color = trim((string) $color);
+        if ($color === '' || strtolower($color) === 'transparent') return null;
+
+        if (preg_match('/^#?([0-9a-fA-F]{6})$/', $color, $m)) {
+            $hex = $m[1];
+            return array(
+                'r' => hexdec(substr($hex, 0, 2)),
+                'g' => hexdec(substr($hex, 2, 2)),
+                'b' => hexdec(substr($hex, 4, 2))
+            );
+        }
+
+        if (preg_match('/^rgba?\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([\d.]+)\s*)?\)/i', $color, $m)) {
+            if (isset($m[4]) && $m[4] !== '' && floatval($m[4]) < 0.45) {
+                return null;
+            }
+            return array(
+                'r' => max(0, min(255, intval($m[1]))),
+                'g' => max(0, min(255, intval($m[2]))),
+                'b' => max(0, min(255, intval($m[3])))
+            );
+        }
+
+        return null;
+    }
+}
+
+if (!function_exists('faq_renderer_contrast_text_color')) {
+    function faq_renderer_contrast_text_color($background_color, $light = '#ffffff', $dark = '#111827')
+    {
+        $rgb = faq_renderer_parse_color_rgb($background_color);
+        if (!is_array($rgb) || !isset($rgb['r'])) {
+            return $dark;
+        }
+        $yiq = (($rgb['r'] * 299) + ($rgb['g'] * 587) + ($rgb['b'] * 114)) / 1000;
+        return ($yiq >= 150) ? $dark : $light;
+    }
+}
+
 // Get website color defaults
 $website_color_defaults = getWebsiteColorDefaults($db);
 
@@ -412,12 +454,21 @@ $design_style = isset($customization_settings['design_style']) ? $customization_
 $layout_type = isset($customization_settings['layout_type']) ? $customization_settings['layout_type'] : 'accordion';
 $title_alignment = isset($customization_settings['title_alignment']) ? $customization_settings['title_alignment'] : 'center';
 $font_family = isset($customization_settings['font_family']) ? $customization_settings['font_family'] : 'system';
-$primary_color = isset($customization_settings['primary_color']) ? $customization_settings['primary_color'] : $website_color_defaults['primary_color'];
+$premade_font_mode = isset($customization_settings['premade_font_mode']) ? $customization_settings['premade_font_mode'] : 'template_default';
+$allowed_premade_font_modes = array('template_default', 'website_font', 'custom_font');
+if (!in_array($premade_font_mode, $allowed_premade_font_modes, true)) {
+    $premade_font_mode = 'template_default';
+}
+$primary_color = (isset($customization_settings['primary_color']) && trim((string) $customization_settings['primary_color']) !== '')
+    ? $customization_settings['primary_color']
+    : $website_color_defaults['primary_color'];
 $background_color = isset($customization_settings['background_color']) ? $customization_settings['background_color'] : $website_color_defaults['background_color'];
 $card_background_color = isset($customization_settings['card_background_color']) ? $customization_settings['card_background_color'] : $website_color_defaults['card_background_color'];
 $text_color = isset($customization_settings['text_color']) ? $customization_settings['text_color'] : $website_color_defaults['text_color'];
 $title_text_color = isset($customization_settings['title_text_color']) ? $customization_settings['title_text_color'] : $text_color;
-$question_text_color = isset($customization_settings['question_text_color']) ? $customization_settings['question_text_color'] : $text_color;
+$question_text_color = (isset($customization_settings['question_text_color']) && trim((string) $customization_settings['question_text_color']) !== '')
+    ? $customization_settings['question_text_color']
+    : $text_color;
 $answer_text_color = isset($customization_settings['answer_text_color']) ? $customization_settings['answer_text_color'] : $text_color;
 $title_font_size = isset($customization_settings['title_font_size']) ? intval($customization_settings['title_font_size']) : 32;
 $question_font_size = isset($customization_settings['question_font_size']) ? intval($customization_settings['question_font_size']) : 18;
@@ -429,10 +480,15 @@ $card_style = isset($customization_settings['card_style']) ? $customization_sett
 
 // Grid/Card layout settings
 $grid_columns = isset($customization_settings['grid_columns']) ? intval($customization_settings['grid_columns']) : 3;
+$video_columns = isset($customization_settings['video_columns']) ? intval($customization_settings['video_columns']) : 3;
 $card_radius = isset($customization_settings['card_radius']) ? intval($customization_settings['card_radius']) : 12;
+$card_radius = max(0, min(50, $card_radius));
 $card_icon_url = isset($customization_settings['card_icon_url']) ? trim($customization_settings['card_icon_url']) : '';
 $card_icon_shape = isset($customization_settings['card_icon_shape']) ? $customization_settings['card_icon_shape'] : 'circle';
 $card_padding = isset($customization_settings['card_padding']) ? intval($customization_settings['card_padding']) : 24;
+$active_header_text_color = faq_renderer_contrast_text_color($primary_color, '#ffffff', '#111827');
+$step_badge_text_color = faq_renderer_contrast_text_color($primary_color, '#ffffff', '#111827');
+$video_columns = max(1, min(4, $video_columns));
 
 // Font family mapping
 $font_families = array(
@@ -452,6 +508,10 @@ $font_families = array(
 );
 $selected_font_family = isset($font_families[$font_family]) ? $font_families[$font_family] : $font_families['system'];
 $use_custom_font = ($font_family !== 'system' && $selected_font_family !== 'inherit');
+$selected_font_family_css = preg_replace('/[^a-zA-Z0-9,\s"-]/', '', $selected_font_family);
+if (empty($selected_font_family_css)) {
+    $selected_font_family_css = 'inherit';
+}
 
 // ============================================
 // GENERATE JSON-LD SCHEMA (All Questions)
@@ -543,7 +603,7 @@ if (!$is_custom_design) {
         .bd-faq-accordion-item { border: 1px solid #e0e0e0; border-radius: 8px; margin-bottom: 1rem; background: #fff; }
         .bd-faq-header { padding: 1.5rem; cursor: pointer; display: flex; justify-content: space-between; align-items: center; background: #f8f9fa; }
         .bd-faq-header:hover { background: #e9ecef; }
-        .bd-faq-header.active { background: #007bff; color: #fff; }
+        .bd-faq-header.active { background: #007bff; color: ' . htmlspecialchars($active_header_text_color) . '; }
         .bd-faq-question { font-size: 1.25rem; font-weight: 600; margin: 0; flex: 1; }
         .bd-faq-icon { transition: transform 0.3s ease; }
         .bd-faq-icon.open { transform: rotate(180deg); }
@@ -556,18 +616,37 @@ if (!$is_custom_design) {
 }
 
 // Load Google Fonts if needed
-$google_fonts = array('roboto', 'open-sans', 'lato', 'montserrat', 'poppins', 'inter');
-if (in_array($font_family, $google_fonts)) {
-    $font_name = ucfirst(str_replace('-', ' ', $font_family));
+$google_font_map = array(
+    'roboto' => 'Roboto',
+    'open-sans' => 'Open+Sans',
+    'lato' => 'Lato',
+    'montserrat' => 'Montserrat',
+    'poppins' => 'Poppins',
+    'inter' => 'Inter'
+);
+if ($use_custom_font && isset($google_font_map[$font_family]) && ($design_preset == 'custom' || $premade_font_mode === 'custom_font')) {
+    $font_name = $google_font_map[$font_family];
     echo '<link rel="preconnect" href="https://fonts.googleapis.com">';
     echo '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>';
-    echo '<link href="https://fonts.googleapis.com/css2?family=' . urlencode($font_name) . ':wght@400;600;700&display=swap" rel="stylesheet">';
+    echo '<link href="https://fonts.googleapis.com/css2?family=' . $font_name . ':wght@400;600;700&display=swap" rel="stylesheet">';
 }
 
 // Generate inline styles for customization
 // Always apply customization styles for custom layouts, and also for templates if they allow customization
 $is_custom_layout = ($design_preset == 'custom');
 $is_premade_template = !$is_custom_layout && in_array($design_preset, ['minimal', 'split', 'colorful', 'modern', 'simple', 'card', 'classic']);
+$font_family_rule = '';
+if ($is_custom_layout) {
+    if ($use_custom_font) {
+        $font_family_rule = 'font-family: ' . $selected_font_family_css . ' !important;';
+    }
+} elseif ($is_premade_template) {
+    if ($premade_font_mode === 'website_font') {
+        $font_family_rule = 'font-family: inherit !important;';
+    } elseif ($premade_font_mode === 'custom_font' && $use_custom_font) {
+        $font_family_rule = 'font-family: ' . $selected_font_family_css . ' !important;';
+    }
+}
 $is_card_style = ($design_preset == 'card');
 $title_color = $is_card_style ? '#ffffff' : $title_text_color;
 $subtitle_color = $is_card_style ? 'rgba(255,255,255,0.9)' : '#6c757d';
@@ -579,52 +658,81 @@ $container_max_width = ($container_width == '100%') ? '100%' : $container_width 
 // Generate card style CSS based on selected style
 $card_style_css = '';
 $card_style_extra_css = '';
+$minimal_line_color = '#cbd5e1';
+$accordion_radius = $card_radius;
 switch ($card_style) {
     case 'minimal':
         // Clean lines style like premade minimal template
-        $card_style_css = 'box-shadow: none; border: none; border-bottom: 1px solid #e5e7eb; border-radius: 0 !important;';
+        $card_style_css = 'box-shadow: none !important; border: none !important;';
         $card_style_extra_css = '
-        .bd-faq-accordion-item:last-child { border-bottom: none; }
+        .bd-faq-accordion-item,
+        .bd-faq-tab-item,
+        .bd-faq-video-item,
+        .bd-faq-card-item {
+            border-bottom: 1px solid ' . $minimal_line_color . ' !important;
+        }
+        .bd-faq-accordion-item:last-child,
+        .bd-faq-tab-item:last-child,
+        .bd-faq-video-item:last-child,
+        .bd-faq-card-item:last-child { border-bottom: none !important; }
+        .bd-faq-accordion-item { margin-bottom: 0 !important; }
         .bd-faq-header { background: transparent !important; padding: 20px 16px; }
-        .bd-faq-header:hover { background-color: ' . htmlspecialchars($primary_color) .'!important; }
+        .bd-faq-header:hover { background-color: rgba(0,0,0,0.03) !important; }
         .bd-faq-body { padding: 0 16px 20px 16px; }';
         break;
     case 'shadow':
-        $card_style_css = 'box-shadow: 0 2px 8px rgba(0,0,0,0.08); border: none;';
+        $card_style_css = 'box-shadow: 0 2px 8px rgba(0,0,0,0.08) !important; border: none !important;';
         break;
     case 'elevated':
-        $card_style_css = 'box-shadow: 0 4px 16px rgba(0,0,0,0.12); border: none;';
+        $card_style_css = 'box-shadow: 0 4px 16px rgba(0,0,0,0.12) !important; border: none !important;';
         break;
     case 'bordered':
-        $card_style_css = 'box-shadow: none; border: 2px solid ' . htmlspecialchars($primary_color) . ';';
+        $card_style_css = 'box-shadow: none !important; border: 2px solid ' . htmlspecialchars($primary_color) . ' !important;';
         break;
     case 'simple':
-        $card_style_css = 'box-shadow: none; border: 1px solid #e5e7eb;';
+        $card_style_css = 'box-shadow: none !important; border: 1px solid #e5e7eb !important;';
         break;
     case 'flat':
-        $card_style_css = 'box-shadow: none; border: none;';
+        $card_style_css = 'box-shadow: none !important; border: none !important;';
         break;
     default:
-        $card_style_css = 'box-shadow: 0 2px 8px rgba(0,0,0,0.08); border: none;';
+        $card_style_css = 'box-shadow: 0 2px 8px rgba(0,0,0,0.08) !important; border: none !important;';
 }
 
 // Generate customization styles - for premade templates, only apply non-conflicting styles
 echo '<style id="faq-customization-styles">
     /* Custom Design Settings */
     .bd-faq-container {
-        ' . ($is_custom_layout ? ($use_custom_font ? 'font-family: ' . htmlspecialchars($selected_font_family) . ' !important; ' : '') . 'background-color: ' . htmlspecialchars($background_color) . ' !important; max-width: ' . $container_max_width . ' !important;' : '') . '
+        ' . $font_family_rule . '
+        ' . ($is_custom_layout ? 'background-color: ' . htmlspecialchars($background_color) . ' !important; max-width: ' . $container_max_width . ' !important;' : '') . '
         padding: 40px 20px;
+    }
+    .bd-faq-container .bd-faq-section-title,
+    .bd-faq-container .bd-faq-section-subtitle,
+    .bd-faq-container .bd-faq-question,
+    .bd-faq-container .bd-faq-answer,
+    .bd-faq-container .bd-faq-card-question,
+    .bd-faq-container .bd-faq-card-answer,
+    .bd-faq-container .bd-faq-tab-btn,
+    .bd-faq-container h2,
+    .bd-faq-container h3,
+    .bd-faq-container h4,
+    .bd-faq-container p,
+    .bd-faq-container input,
+    .bd-faq-container textarea,
+    .bd-faq-container select {
+        ' . $font_family_rule . '
     }
     ' . ($is_custom_layout ? '
     /* Section title/subtitle - custom layout only; premade templates use CDN CSS */
     .bd-faq-section-title {
-        ' . ($use_custom_font ? 'font-family: ' . htmlspecialchars($selected_font_family) . ' !important;' : '') . '
+        ' . $font_family_rule . '
         text-align: ' . htmlspecialchars($title_alignment) . ' !important;
         font-size: ' . intval($title_font_size) . 'px !important;
         color: ' . htmlspecialchars($title_color) . ' !important;
     }
     .bd-faq-section-subtitle {
-        ' . ($use_custom_font ? 'font-family: ' . htmlspecialchars($selected_font_family) . ' !important;' : '') . '
+        ' . $font_family_rule . '
         text-align: ' . htmlspecialchars($title_alignment) . ' !important;
         color: ' . htmlspecialchars($subtitle_color) . ' !important;
     }
@@ -640,7 +748,7 @@ echo '<style id="faq-customization-styles">
     .bd-faq-video-item .bd-faq-question,
     .bd-faq-persona-section .bd-faq-question,
     .bd-faq-sidebar .bd-faq-question {
-        ' . ($use_custom_font ? 'font-family: ' . htmlspecialchars($selected_font_family) . ' !important;' : '') . '
+        ' . $font_family_rule . '
         font-size: ' . intval($question_font_size) . 'px !important;
         font-weight: 600 !important;
         color: ' . htmlspecialchars($question_text_color) . ' !important;
@@ -655,7 +763,7 @@ echo '<style id="faq-customization-styles">
     .bd-faq-video-item .bd-faq-answer,
     .bd-faq-persona-section .bd-faq-answer,
     .bd-faq-sidebar .bd-faq-answer {
-        ' . ($use_custom_font ? 'font-family: ' . htmlspecialchars($selected_font_family) . ' !important;' : '') . '
+        ' . $font_family_rule . '
         font-size: ' . intval($answer_font_size) . 'px !important;
         color: ' . htmlspecialchars($answer_text_color) . ' !important;
     }
@@ -679,15 +787,27 @@ echo '<style id="faq-customization-styles">
     .bd-faq-card-item,
     .bd-faq-tab-item,
     .bd-faq-video-item,
-    .bd-faq-step-item .bd-faq-step-item > div,
+    .bd-faq-step-item .bd-faq-step-content,
     .bd-faq-persona-section {
         background-color: ' . htmlspecialchars($card_background_color) . ' !important;
     }
     /* Custom layout card style */
     .bd-faq-accordion-item,
-    .bd-faq-card-item {
+    .bd-faq-card-item,
+    .bd-faq-tab-item,
+    .bd-faq-video-item,
+    .bd-faq-persona-section,
+    .bd-faq-step-item .bd-faq-step-content {
         ' . $card_style_css . '
-        border-radius: ' . intval($card_radius) . 'px !important;
+    }
+    .bd-faq-accordion-item,
+    .bd-faq-card-item,
+    .bd-faq-tab-item,
+    .bd-faq-video-item,
+    .bd-faq-persona-section,
+    .bd-faq-chat-container,
+    .bd-faq-step-item .bd-faq-step-content {
+        border-radius: ' . intval($accordion_radius) . 'px !important;
     }
     ' . $card_style_extra_css . '
     /* Custom layout styles - full control */
@@ -701,6 +821,12 @@ echo '<style id="faq-customization-styles">
     .bd-faq-header.active {
         background-color: ' . htmlspecialchars($primary_color) . ' !important;
         opacity: 1;
+    }
+    .bd-faq-header.active .bd-faq-question,
+    .bd-faq-header.active .bd-faq-icon,
+    .bd-faq-header.active .bd-faq-toggle-icon,
+    .bd-faq-header.active .fa {
+        color: ' . htmlspecialchars($active_header_text_color) . ' !important;
     }
     .bd-faq-icon {
         color: ' . htmlspecialchars($question_text_color) . ';
@@ -717,7 +843,7 @@ echo '<style id="faq-customization-styles">
     /* Fallback styles */
     .bd-faq-header.active {
         background-color: ' . htmlspecialchars($primary_color) . ' !important;
-        color: #ffffff !important;
+        color: ' . htmlspecialchars($active_header_text_color) . ' !important;
     }
     ')) . '
     .bd-faq-body {
@@ -748,7 +874,7 @@ echo '<style id="faq-customization-styles">
 <?php
 // Get template-specific background color
 $container_bg_style = '';
-if (in_array($design_preset, ['minimal', 'split', 'colorful'])) {
+if (in_array($design_preset, ['minimal', 'split', 'colorful', 'modern', 'simple', 'card', 'classic'])) {
     $template_bg_key = 'template_bg_' . $design_preset;
     $template_bg_color = isset($customization_settings[$template_bg_key]) ? $customization_settings[$template_bg_key] : '';
 
@@ -809,7 +935,7 @@ if (in_array($design_preset, ['minimal', 'split', 'colorful'])) {
                 foreach ($groups_with_questions as $tab_group_data): ?>
                     <div class="bd-faq-tab-content <?php echo $tab_index == 0 ? 'active' : ''; ?>" id="faq-tab-content-<?php echo $tab_index; ?>" style="display: <?php echo $tab_index == 0 ? 'block' : 'none'; ?>;">
                         <?php foreach ($tab_group_data['questions'] as $q): ?>
-                            <div class="bd-faq-tab-item" style="margin-bottom: 24px; background: <?php echo htmlspecialchars($card_background_color); ?>; border-radius: 8px; padding: 20px; box-shadow: 0 2px 8px rgba(0,0,0,0.08);">
+                            <div class="bd-faq-tab-item" style="margin-bottom: 24px; background: <?php echo htmlspecialchars($card_background_color); ?>; border-radius: <?php echo intval($card_radius); ?>px; padding: 20px; box-shadow: 0 2px 8px rgba(0,0,0,0.08);">
                                 <h3 class="bd-faq-question" style="font-size: <?php echo intval($question_font_size); ?>px; color: <?php echo htmlspecialchars($question_text_color); ?>; margin: 0 0 12px 0; font-weight: 600; padding-bottom: 12px; border-bottom: 2px solid <?php echo htmlspecialchars($primary_color); ?>;">
                                     <?php echo htmlspecialchars(strip_tags($q['question'])); ?>
                                 </h3>
@@ -842,7 +968,7 @@ if (in_array($design_preset, ['minimal', 'split', 'colorful'])) {
                 <?php endif; ?>
 
                 <?php foreach ($single_group['questions'] as $q): ?>
-                    <div class="bd-faq-tab-item" style="margin-bottom: 24px; background: <?php echo htmlspecialchars($card_background_color); ?>; border-radius: 8px; padding: 20px; box-shadow: 0 2px 8px rgba(0,0,0,0.08);">
+                    <div class="bd-faq-tab-item" style="margin-bottom: 24px; background: <?php echo htmlspecialchars($card_background_color); ?>; border-radius: <?php echo intval($card_radius); ?>px; padding: 20px; box-shadow: 0 2px 8px rgba(0,0,0,0.08);">
                         <h3 class="bd-faq-question" style="font-size: <?php echo intval($question_font_size); ?>px; color: <?php echo htmlspecialchars($question_text_color); ?>; margin: 0 0 12px 0; font-weight: 600; padding-bottom: 12px; border-bottom: 2px solid <?php echo htmlspecialchars($primary_color); ?>;">
                             <?php echo htmlspecialchars(strip_tags($q['question'])); ?>
                         </h3>
@@ -906,7 +1032,7 @@ if (in_array($design_preset, ['minimal', 'split', 'colorful'])) {
                 <?php foreach ($groups_with_questions as $sidebar_group_data): ?>
                     <div id="faq-group-<?php echo $sidebar_group_data['group']['group_id']; ?>" style="margin-bottom: 40px;">
                         <?php foreach ($sidebar_group_data['questions'] as $q): ?>
-                            <div class="bd-faq-accordion-item" style="margin-bottom: 16px; background: <?php echo htmlspecialchars($card_background_color); ?>; border-radius: 8px; overflow: hidden;">
+                            <div class="bd-faq-accordion-item" style="margin-bottom: 16px; background: <?php echo htmlspecialchars($card_background_color); ?>; border-radius: <?php echo intval($card_radius); ?>px; overflow: hidden;">
                                 <div class="bd-faq-header" onclick="toggleFaqAccordion(<?php echo $question_index; ?>)" style="padding: 16px; cursor: pointer; display: flex; justify-content: space-between; align-items: center;">
                                     <h3 class="bd-faq-question" style="font-size: <?php echo intval($question_font_size); ?>px; color: <?php echo htmlspecialchars($question_text_color); ?>; margin: 0;">
                                         <?php echo htmlspecialchars(strip_tags($q['question'])); ?>
@@ -950,7 +1076,7 @@ if (in_array($design_preset, ['minimal', 'split', 'colorful'])) {
             <?php
             // Group questions by persona (for now, show all in one section - can be enhanced)
             foreach ($groups_with_questions as $persona_group_data): ?>
-                <div class="bd-faq-persona-section" style="margin-bottom: 40px; padding: 24px; background: <?php echo htmlspecialchars($card_background_color); ?>; border-radius: 12px;">
+                <div class="bd-faq-persona-section" style="margin-bottom: 40px; padding: 24px; background: <?php echo htmlspecialchars($card_background_color); ?>; border-radius: <?php echo intval($card_radius); ?>px;">
                     <h3 style="font-size: 20px; color: <?php echo htmlspecialchars($primary_color); ?>; margin-bottom: 20px; font-weight: 600;">
                         <?php echo htmlspecialchars($persona_group_data['group']['group_name']); ?>
                     </h3>
@@ -1209,7 +1335,7 @@ if (in_array($design_preset, ['minimal', 'split', 'colorful'])) {
                     </style>
                 <?php elseif ($layout_type == 'conversational'): ?>
                     <div class="bd-faq-conversational" style="max-width: 800px; margin: 0 auto;">
-                        <div class="bd-faq-chat-container" style="background: <?php echo htmlspecialchars($card_background_color); ?>; border-radius: 12px; padding: 24px; min-height: 400px; display: flex; flex-direction: column;">
+                        <div class="bd-faq-chat-container" style="background: <?php echo htmlspecialchars($card_background_color); ?>; border-radius: <?php echo intval($card_radius); ?>px; padding: 24px; min-height: 400px; display: flex; flex-direction: column;">
                             <div class="bd-faq-chat-messages" id="faq-chat-messages-<?php echo $group['group_id']; ?>" style="flex: 1; margin-bottom: 20px; overflow-y: auto;">
                                 <div class="bd-faq-chat-bot" style="margin-bottom: 16px; display: flex; gap: 12px;">
                                     <div style="width: 40px; height: 40px; background: <?php echo htmlspecialchars($primary_color); ?>; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: white; flex-shrink: 0;">
@@ -1242,9 +1368,9 @@ if (in_array($design_preset, ['minimal', 'split', 'colorful'])) {
                         </div>
                     </div>
                 <?php elseif ($layout_type == 'video-multimedia'): ?>
-                    <div class="bd-faq-video" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 24px;">
+                    <div class="bd-faq-video" style="display: grid; grid-template-columns: repeat(<?php echo $video_columns; ?>, 1fr); gap: 24px;">
                         <?php foreach ($questions as $q): ?>
-                            <div class="bd-faq-video-item" style="background: <?php echo htmlspecialchars($card_background_color); ?>; border-radius: 12px; padding: 24px; box-shadow: 0 4px 12px rgba(0,0,0,0.1);">
+                            <div class="bd-faq-video-item" style="background: <?php echo htmlspecialchars($card_background_color); ?>; border-radius: <?php echo intval($card_radius); ?>px; padding: 24px; box-shadow: 0 4px 12px rgba(0,0,0,0.1);">
                                 <?php
                                 $video_url = isset($q['video_url']) ? trim($q['video_url']) : '';
                                 if (!empty($video_url)):
@@ -1437,16 +1563,24 @@ if (in_array($design_preset, ['minimal', 'split', 'colorful'])) {
                             <?php $question_index++; ?>
                         <?php endforeach; ?>
                     </div>
+                    <style>
+                        @media (max-width: 992px) {
+                            .bd-faq-video { grid-template-columns: repeat(2, 1fr) !important; }
+                        }
+                        @media (max-width: 600px) {
+                            .bd-faq-video { grid-template-columns: 1fr !important; }
+                        }
+                    </style>
                 <?php elseif ($layout_type == 'step-by-step'): ?>
                     <div class="bd-faq-step-by-step" style="max-width: 900px; margin: 0 auto; position: relative;">
                         <div style="position: absolute; left: 20px; top: 0; bottom: 0; width: 2px; background: <?php echo htmlspecialchars($primary_color); ?>;"></div>
                         <?php $step_num = 1;
                         foreach ($questions as $q): ?>
                             <div class="bd-faq-step-item" style="position: relative; margin-bottom: 32px; padding-left: 60px;">
-                                <div style="position: absolute; left: 8px; width: 24px; height: 24px; background: <?php echo htmlspecialchars($primary_color); ?>; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: white; font-weight: bold; font-size: 14px;">
+                                <div class="bd-faq-step-number" style="position: absolute; left: 8px; width: 24px; height: 24px; background: <?php echo htmlspecialchars($primary_color); ?>; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: <?php echo htmlspecialchars($step_badge_text_color); ?>; font-weight: bold; font-size: 14px;">
                                     <?php echo $step_num; ?>
                                 </div>
-                                <div style="background: <?php echo htmlspecialchars($card_background_color); ?>; padding: 20px; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.1);">
+                                <div class="bd-faq-step-content" style="background: <?php echo htmlspecialchars($card_background_color); ?>; padding: 20px; border-radius: <?php echo intval($card_radius); ?>px; box-shadow: 0 2px 8px rgba(0,0,0,0.1);">
                                     <h3 class="bd-faq-question" style="font-size: <?php echo intval($question_font_size); ?>px; color: <?php echo htmlspecialchars($question_text_color); ?>; margin-bottom: 12px; font-weight: 600;">
                                         <?php echo htmlspecialchars(strip_tags($q['question'])); ?>
                                     </h3>

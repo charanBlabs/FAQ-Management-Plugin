@@ -61,6 +61,9 @@ if (isset($_POST['bd_faq_ajax']) && $_POST['bd_faq_ajax'] == '1') {
             faq_send_json_response(array('status' => 'error', 'message' => 'Database connection failed'));
         }
 
+        // Auto-migrate legacy schema/data once (silent in AJAX mode).
+        faq_run_auto_migrations($db, false);
+
         $action = isset($_POST['bd_faq_action']) ? trim($_POST['bd_faq_action']) : '';
         if (empty($action)) {
             faq_send_json_response(array('status' => 'error', 'message' => 'No action specified'));
@@ -128,6 +131,15 @@ if (isset($_POST['bd_faq_ajax']) && $_POST['bd_faq_ajax'] == '1') {
                 break;
             case 'clear_page_design_overrides':
                 $response = handle_clear_page_design_overrides($db);
+                break;
+            case 'check_design_consistency':
+                $response = handle_check_design_consistency($db);
+                break;
+            case 'get_page_design_override_sources':
+                $response = handle_get_page_design_override_sources($db);
+                break;
+            case 'get_page_design_overrides_by_scope':
+                $response = handle_get_page_design_overrides_by_scope($db);
                 break;
             case 'get_questions_table':
                 $response = handle_get_questions_table($db);
@@ -246,6 +258,8 @@ if (!$db) {
     die('Database connection failed. Please check your configuration.');
 }
 
+$faq_migration_status = faq_run_auto_migrations($db, true);
+
 // Simple function to get website design color defaults
 function getWebsiteColorDefaults($db) {
     $defaults = array(
@@ -343,6 +357,39 @@ function faq_parse_background_color($bg) {
         return array('hex' => $hex, 'alpha' => 100);
     }
     return array('hex' => '#ffffff', 'alpha' => 100);
+}
+
+function faq_parse_color_rgb($color) {
+    $color = trim((string) $color);
+    if ($color === '' || strtolower($color) === 'transparent') return null;
+    if (preg_match('/^#?([0-9a-fA-F]{6})$/', $color, $m)) {
+        $hex = $m[1];
+        return array(
+            'r' => hexdec(substr($hex, 0, 2)),
+            'g' => hexdec(substr($hex, 2, 2)),
+            'b' => hexdec(substr($hex, 4, 2))
+        );
+    }
+    if (preg_match('/^rgba?\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([\d.]+)\s*)?\)/i', $color, $m)) {
+        if (isset($m[4]) && $m[4] !== '' && floatval($m[4]) < 0.45) {
+            return null;
+        }
+        return array(
+            'r' => max(0, min(255, intval($m[1]))),
+            'g' => max(0, min(255, intval($m[2]))),
+            'b' => max(0, min(255, intval($m[3])))
+        );
+    }
+    return null;
+}
+
+function faq_contrast_text_color($background_color, $light = '#ffffff', $dark = '#111827') {
+    $rgb = faq_parse_color_rgb($background_color);
+    if (!is_array($rgb) || !isset($rgb['r'])) {
+        return $dark;
+    }
+    $yiq = (($rgb['r'] * 299) + ($rgb['g'] * 587) + ($rgb['b'] * 114)) / 1000;
+    return ($yiq >= 150) ? $dark : $light;
 }
 
 function handle_save_question($db)
@@ -611,8 +658,13 @@ function handle_bulk_assign_questions($db)
     
     // Assign each question to the group
     foreach ($safe_ids as $question_id) {
+        $question_id = intval($question_id);
+        if ($question_id <= 0) {
+            continue;
+        }
+
         // Check if assignment already exists
-        $check_sql = "SELECT id FROM faq_question_groups WHERE question_id = $question_id AND group_id = $group_id";
+        $check_sql = "SELECT id FROM faq_group_questions WHERE question_id = $question_id AND group_id = $group_id";
         if (function_exists('mysql') && is_string($db)) {
             $check_result = mysql($db, $check_sql);
         } else {
@@ -621,7 +673,19 @@ function handle_bulk_assign_questions($db)
         
         // Only insert if not already assigned
         if (!$check_result || mysql_num_rows($check_result) == 0) {
-            $insert_sql = "INSERT INTO faq_question_groups (question_id, group_id) VALUES ($question_id, $group_id)";
+            $max_order_sql = "SELECT COALESCE(MAX(sort_order), 0) as max_order FROM faq_group_questions WHERE group_id = $group_id";
+            if (function_exists('mysql') && is_string($db)) {
+                $max_order_result = mysql($db, $max_order_sql);
+            } else {
+                $max_order_result = mysql_query($max_order_sql, $db);
+            }
+            $sort_order = 1;
+            if ($max_order_result && mysql_num_rows($max_order_result) > 0) {
+                $max_order_row = mysql_fetch_assoc($max_order_result);
+                $sort_order = intval($max_order_row['max_order']) + 1;
+            }
+
+            $insert_sql = "INSERT INTO faq_group_questions (question_id, group_id, sort_order) VALUES ($question_id, $group_id, $sort_order)";
             if (function_exists('mysql') && is_string($db)) {
                 mysql($db, $insert_sql);
             } else {
@@ -676,7 +740,7 @@ function handle_bulk_delete_groups($db)
     $ids_string = implode(',', $safe_ids);
     
     // Delete question-group associations first
-    $sql_assoc = "DELETE FROM faq_question_groups WHERE group_id IN ($ids_string)";
+    $sql_assoc = "DELETE FROM faq_group_questions WHERE group_id IN ($ids_string)";
     if (function_exists('mysql') && is_string($db)) {
         mysql($db, $sql_assoc);
     } else {
@@ -1412,7 +1476,7 @@ function handle_faq_live_preview($db)
             }
         }
         // Allow POST overrides so live preview reflects current form (e.g. "How block appears") before save
-        $overlay_keys = array('layout_type', 'title_alignment', 'font_family', 'primary_color', 'background_color', 'card_background_color', 'text_color', 'title_text_color', 'question_text_color', 'answer_text_color', 'title_font_size', 'question_font_size', 'answer_font_size', 'container_width', 'grid_columns', 'card_radius', 'card_padding');
+        $overlay_keys = array('layout_type', 'title_alignment', 'font_family', 'premade_font_mode', 'template_lock_mode', 'primary_color', 'background_color', 'card_background_color', 'text_color', 'title_text_color', 'question_text_color', 'answer_text_color', 'title_font_size', 'question_font_size', 'answer_font_size', 'container_width', 'grid_columns', 'video_columns', 'card_radius', 'card_padding');
         foreach ($overlay_keys as $key) {
             if (isset($_POST[$key]) && (string) $_POST[$key] !== '') {
                 $design_settings[$key] = $_POST[$key];
@@ -1422,18 +1486,32 @@ function handle_faq_live_preview($db)
     $layout_type = isset($design_settings['layout_type']) ? $design_settings['layout_type'] : 'accordion';
     $title_alignment = isset($design_settings['title_alignment']) ? $design_settings['title_alignment'] : 'center';
     $font_family = isset($design_settings['font_family']) ? $design_settings['font_family'] : 'system';
-    $primary_color = isset($design_settings['primary_color']) ? $design_settings['primary_color'] : $website_color_defaults['primary_color'];
+    $premade_font_mode = isset($design_settings['premade_font_mode']) ? $design_settings['premade_font_mode'] : 'template_default';
+    $template_lock_mode = isset($design_settings['template_lock_mode']) ? $design_settings['template_lock_mode'] : 'flexible';
+    $allowed_premade_font_modes = array('template_default', 'website_font', 'custom_font');
+    if (!in_array($premade_font_mode, $allowed_premade_font_modes, true)) {
+        $premade_font_mode = 'template_default';
+    }
+    if (!in_array($template_lock_mode, array('strict', 'flexible'), true)) {
+        $template_lock_mode = 'flexible';
+    }
+    $primary_color = (isset($design_settings['primary_color']) && trim((string) $design_settings['primary_color']) !== '')
+        ? $design_settings['primary_color']
+        : $website_color_defaults['primary_color'];
     $background_color = isset($design_settings['background_color']) ? $design_settings['background_color'] : $website_color_defaults['background_color'];
     $card_background_color = isset($design_settings['card_background_color']) ? $design_settings['card_background_color'] : $website_color_defaults['card_background_color'];
     $text_color = isset($design_settings['text_color']) ? $design_settings['text_color'] : $website_color_defaults['text_color'];
     $title_text_color = isset($design_settings['title_text_color']) ? $design_settings['title_text_color'] : $text_color;
-    $question_text_color = isset($design_settings['question_text_color']) ? $design_settings['question_text_color'] : $text_color;
+    $question_text_color = (isset($design_settings['question_text_color']) && trim((string) $design_settings['question_text_color']) !== '')
+        ? $design_settings['question_text_color']
+        : $text_color;
     $answer_text_color = isset($design_settings['answer_text_color']) ? $design_settings['answer_text_color'] : $text_color;
     $title_font_size = isset($design_settings['title_font_size']) ? $design_settings['title_font_size'] : '32';
     $question_font_size = isset($design_settings['question_font_size']) ? $design_settings['question_font_size'] : '18';
     $answer_font_size = isset($design_settings['answer_font_size']) ? $design_settings['answer_font_size'] : '16';
     $container_width = isset($design_settings['container_width']) ? $design_settings['container_width'] : '900';
     $grid_columns = isset($design_settings['grid_columns']) ? intval($design_settings['grid_columns']) : 3;
+    $video_columns = isset($design_settings['video_columns']) ? intval($design_settings['video_columns']) : 3;
     $card_radius = isset($design_settings['card_radius']) ? intval($design_settings['card_radius']) : 12;
     $card_padding = isset($design_settings['card_padding']) ? intval($design_settings['card_padding']) : 24;
 
@@ -1453,6 +1531,10 @@ function handle_faq_live_preview($db)
         'inter' => '"Inter", sans-serif'
     );
     $font_family_css = isset($font_stacks[$font_family]) ? $font_stacks[$font_family] : $font_stacks['system'];
+    $font_family_css_safe = preg_replace('/[^a-zA-Z0-9,\s"-]/', '', $font_family_css);
+    if (empty($font_family_css_safe)) {
+        $font_family_css_safe = 'inherit';
+    }
 
     $max_width = (strpos($container_width, '%') !== false || $container_width === '100%') ? '100%' : (intval($container_width) . 'px');
     $sample_questions = array(
@@ -1461,7 +1543,7 @@ function handle_faq_live_preview($db)
         array('q' => 'Where can I find help?', 'a' => 'Visit our help center or contact support via the link in the footer.')
     );
 
-    $wrap_style = 'font-family:' . htmlspecialchars($font_family_css) . ';max-width:' . $max_width . ';margin:0 auto;background:' . htmlspecialchars($background_color) . ';color:' . htmlspecialchars($text_color) . ';padding:24px;border-radius:8px;box-sizing:border-box;';
+    $wrap_style = 'font-family:' . $font_family_css_safe . ';max-width:' . $max_width . ';margin:0 auto;background:' . htmlspecialchars($background_color) . ';color:' . htmlspecialchars($text_color) . ';padding:24px;border-radius:8px;box-sizing:border-box;';
     $html = '<div class="faq-live-preview-wrap faq-preview-layout-' . htmlspecialchars($layout_type) . '" style="' . $wrap_style . '">';
     $html .= '<h3 style="margin:0 0 16px 0;font-size:' . intval($title_font_size) . 'px;color:' . htmlspecialchars($title_text_color) . ';text-align:' . htmlspecialchars($title_alignment) . ';">Frequently Asked Questions</h3>';
 
@@ -1490,7 +1572,7 @@ function handle_faq_live_preview($db)
     } elseif ($layout_type === 'search-first') {
         $html .= '<div class="faq-preview-search-first">';
         $html .= '<input type="text" class="faq-preview-search" placeholder="Search FAQs…" style="width:100%;padding:10px 12px;margin-bottom:12px;font-size:14px;border:1px solid rgba(0,0,0,0.15);border-radius:4px;box-sizing:border-box;" readonly>';
-        $html .= '<div class="faq-preview-accordion" style="border:1px solid rgba(0,0,0,0.08);border-radius:8px;overflow:hidden;">';
+        $html .= '<div class="faq-preview-accordion" style="border:1px solid rgba(0,0,0,0.08);border-radius:' . intval($card_radius) . 'px;overflow:hidden;">';
         foreach ($sample_questions as $i => $item) {
             $open_class = $i === 0 ? ' faq-preview-accordion-item-open' : '';
             $html .= '<div class="faq-preview-accordion-item' . $open_class . '" style="border-top:' . ($i > 0 ? '1px solid rgba(0,0,0,0.08);' : 'none;') . '">';
@@ -1501,7 +1583,7 @@ function handle_faq_live_preview($db)
         $html .= '</div></div>';
     } else {
         // Accordion and all other layout types (single-column, sidebar, etc.): collapsible accordion
-        $html .= '<div class="faq-preview-accordion" style="border:1px solid rgba(0,0,0,0.08);border-radius:8px;overflow:hidden;">';
+        $html .= '<div class="faq-preview-accordion" style="border:1px solid rgba(0,0,0,0.08);border-radius:' . intval($card_radius) . 'px;overflow:hidden;">';
         foreach ($sample_questions as $i => $item) {
             $open_class = $i === 0 ? ' faq-preview-accordion-item-open' : '';
             $html .= '<div class="faq-preview-accordion-item' . $open_class . '" style="border-top:' . ($i > 0 ? '1px solid rgba(0,0,0,0.08);' : 'none;') . '">';
@@ -1533,7 +1615,7 @@ function faq_build_preview_same_as_global_renderer($db)
             $design_settings[$row['setting_key']] = $row['setting_value'];
         }
     }
-    $overlay_keys = array('layout_type', 'title_alignment', 'font_family', 'primary_color', 'background_color', 'card_background_color', 'text_color', 'title_text_color', 'question_text_color', 'answer_text_color', 'title_font_size', 'question_font_size', 'answer_font_size', 'container_width', 'grid_columns', 'card_radius', 'card_padding', 'card_style', 'design_preset', 'cdn_base_url', 'card_icon_url', 'card_icon_shape');
+        $overlay_keys = array('layout_type', 'title_alignment', 'font_family', 'premade_font_mode', 'template_lock_mode', 'primary_color', 'background_color', 'card_background_color', 'text_color', 'title_text_color', 'question_text_color', 'answer_text_color', 'title_font_size', 'question_font_size', 'answer_font_size', 'container_width', 'grid_columns', 'video_columns', 'card_radius', 'card_padding', 'card_style', 'design_preset', 'cdn_base_url', 'card_icon_url', 'card_icon_shape');
     foreach ($overlay_keys as $key) {
         if (isset($_POST[$key]) && (string) $_POST[$key] !== '') {
             $design_settings[$key] = $_POST[$key];
@@ -1542,10 +1624,14 @@ function faq_build_preview_same_as_global_renderer($db)
     $website_color_defaults = $db ? getWebsiteColorDefaults($db) : array('primary_color' => '#276ccf', 'background_color' => '#ffffff', 'card_background_color' => '#ffffff', 'text_color' => '#1f2937');
     $layout_type = isset($design_settings['layout_type']) ? $design_settings['layout_type'] : 'accordion';
     $title_alignment = isset($design_settings['title_alignment']) ? $design_settings['title_alignment'] : 'center';
-    $primary_color = isset($design_settings['primary_color']) ? $design_settings['primary_color'] : $website_color_defaults['primary_color'];
+    $primary_color = (isset($design_settings['primary_color']) && trim((string) $design_settings['primary_color']) !== '')
+        ? $design_settings['primary_color']
+        : $website_color_defaults['primary_color'];
     $background_color = isset($design_settings['background_color']) ? $design_settings['background_color'] : $website_color_defaults['background_color'];
     $card_background_color = isset($design_settings['card_background_color']) ? $design_settings['card_background_color'] : $website_color_defaults['card_background_color'];
-    $question_text_color = isset($design_settings['question_text_color']) ? $design_settings['question_text_color'] : '#1f2937';
+    $question_text_color = (isset($design_settings['question_text_color']) && trim((string) $design_settings['question_text_color']) !== '')
+        ? $design_settings['question_text_color']
+        : '#1f2937';
     $answer_text_color = isset($design_settings['answer_text_color']) ? $design_settings['answer_text_color'] : '#374151';
     $title_text_color = isset($design_settings['title_text_color']) ? $design_settings['title_text_color'] : $question_text_color;
     $title_font_size = isset($design_settings['title_font_size']) ? $design_settings['title_font_size'] : '32';
@@ -1553,6 +1639,7 @@ function faq_build_preview_same_as_global_renderer($db)
     $answer_font_size = isset($design_settings['answer_font_size']) ? $design_settings['answer_font_size'] : '16';
     $container_width = isset($design_settings['container_width']) ? $design_settings['container_width'] : '900';
     $grid_columns = max(1, min(4, isset($design_settings['grid_columns']) ? intval($design_settings['grid_columns']) : 3));
+    $video_columns = max(1, min(4, isset($design_settings['video_columns']) ? intval($design_settings['video_columns']) : 3));
     $card_radius = isset($design_settings['card_radius']) ? intval($design_settings['card_radius']) : 12;
     $card_padding = isset($design_settings['card_padding']) ? intval($design_settings['card_padding']) : 24;
     $design_preset = isset($design_settings['design_preset']) ? $design_settings['design_preset'] : 'custom';
@@ -1567,9 +1654,38 @@ function faq_build_preview_same_as_global_renderer($db)
     }
     $font_stacks = array('system' => '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif', 'arial' => 'Arial, sans-serif', 'helvetica' => 'Helvetica, Arial, sans-serif', 'georgia' => 'Georgia, serif', 'times' => '"Times New Roman", Times, serif', 'courier' => '"Courier New", monospace', 'verdana' => 'Verdana, sans-serif', 'roboto' => '"Roboto", sans-serif', 'open-sans' => '"Open Sans", sans-serif', 'lato' => '"Lato", sans-serif', 'montserrat' => '"Montserrat", sans-serif', 'poppins' => '"Poppins", sans-serif', 'inter' => '"Inter", sans-serif');
     $font_family = isset($design_settings['font_family']) ? $design_settings['font_family'] : 'system';
+    $premade_font_mode = isset($design_settings['premade_font_mode']) ? $design_settings['premade_font_mode'] : 'template_default';
+    $template_lock_mode = isset($design_settings['template_lock_mode']) ? $design_settings['template_lock_mode'] : 'flexible';
+    if (!in_array($premade_font_mode, array('template_default', 'website_font', 'custom_font'), true)) {
+        $premade_font_mode = 'template_default';
+    }
+    if (!in_array($template_lock_mode, array('strict', 'flexible'), true)) {
+        $template_lock_mode = 'flexible';
+    }
     $font_family_css = isset($font_stacks[$font_family]) ? $font_stacks[$font_family] : $font_stacks['system'];
     $design_css_map = array('minimal' => 'faq-minimal.css', 'split' => 'faq-split.css', 'colorful' => 'faq-colorful.css', 'modern' => 'faq-modern.css', 'simple' => 'faq-simple.css', 'card' => 'faq-card.css', 'classic' => 'faq-classic.css');
     $is_custom = ($design_preset === 'custom' || !isset($design_css_map[$design_preset]));
+    if (!$is_custom && $template_lock_mode === 'strict') {
+        $strict_layout_map = array(
+            'minimal' => 'accordion',
+            'split' => 'accordion',
+            'colorful' => 'accordion',
+            'modern' => 'accordion',
+            'simple' => 'accordion',
+            'classic' => 'accordion',
+            'card' => 'grid-card'
+        );
+        if (isset($strict_layout_map[$design_preset])) {
+            $layout_type = $strict_layout_map[$design_preset];
+        }
+    }
+    if (!$is_custom) {
+        $template_bg_key = 'template_bg_' . $design_preset;
+        $template_bg_color = isset($design_settings[$template_bg_key]) ? trim((string) $design_settings[$template_bg_key]) : '';
+        if ($template_bg_color !== '') {
+            $background_color = $template_bg_color;
+        }
+    }
     $css_url = null;
     if (!$is_custom && isset($design_css_map[$design_preset])) {
         $css_url = rtrim($cdn_base_url, '/') . '/tools/' . $design_css_map[$design_preset];
@@ -1588,7 +1704,15 @@ function faq_build_preview_same_as_global_renderer($db)
         $max_width = (intval($container_width) . 'px');
     }
     $card_style = isset($design_settings['card_style']) ? $design_settings['card_style'] : 'shadow';
-    $card_box_styles = array('shadow' => 'box-shadow:0 2px 8px rgba(0,0,0,0.08);', 'elevated' => 'box-shadow:0 8px 24px rgba(0,0,0,0.12);', 'bordered' => 'border:2px solid rgba(0,0,0,0.12);', 'simple' => 'border:1px solid rgba(0,0,0,0.1);', 'flat' => '', 'minimal' => 'border:1px solid rgba(0,0,0,0.06);');
+    $minimal_line_color = '#d1d5db';
+    $card_box_styles = array(
+        'shadow' => 'box-shadow:0 2px 8px rgba(0,0,0,0.08);border:none;',
+        'elevated' => 'box-shadow:0 8px 24px rgba(0,0,0,0.12);border:none;',
+        'bordered' => 'box-shadow:none;border:2px solid ' . htmlspecialchars($primary_color) . ';',
+        'simple' => 'box-shadow:none;border:1px solid #e5e7eb;',
+        'flat' => 'box-shadow:none;border:none;',
+        'minimal' => 'box-shadow:none;border:none;border-bottom:1px solid ' . $minimal_line_color . ';'
+    );
     $item_box_style = isset($card_box_styles[$card_style]) ? $card_box_styles[$card_style] : $card_box_styles['shadow'];
     $sample = array(
         array('q' => 'How do I get started?', 'a' => 'You can sign up from the homepage and choose a plan that fits your needs.'),
@@ -1596,7 +1720,19 @@ function faq_build_preview_same_as_global_renderer($db)
         array('q' => 'Where can I find help?', 'a' => 'Visit our help center or contact support via the link in the footer.')
     );
     $width_style = $is_full_width ? 'width:100%;max-width:100%;' : 'max-width:' . $max_width . ';';
-    $container_style = $width_style . 'margin:0 auto;padding:24px;box-sizing:border-box;background:' . htmlspecialchars($background_color) . ';font-family:' . htmlspecialchars($font_family_css) . ';';
+    $template_keys = array('minimal', 'split', 'colorful', 'modern', 'simple', 'card', 'classic');
+    $is_premade_preview = in_array($design_preset, $template_keys, true);
+    $container_font_style = '';
+    if ($is_custom) {
+        $container_font_style = 'font-family:' . $font_family_css . ';';
+    } elseif ($is_premade_preview) {
+        if ($premade_font_mode === 'website_font') {
+            $container_font_style = 'font-family:inherit;';
+        } elseif ($premade_font_mode === 'custom_font') {
+            $container_font_style = 'font-family:' . $font_family_css . ';';
+        }
+    }
+    $container_style = $width_style . 'margin:0 auto;padding:24px;box-sizing:border-box;background:' . htmlspecialchars($background_color) . ';' . $container_font_style;
     $out = '<section class="bd-faq-container bd-faq-layout-' . htmlspecialchars($layout_type) . '" style="' . $container_style . '" data-primary-color="' . htmlspecialchars($primary_color) . '">';
     $out .= '<h2 class="bd-faq-section-title" style="margin:0 0 16px 0;font-size:' . intval($title_font_size) . 'px;color:' . htmlspecialchars($title_text_color) . ';text-align:' . htmlspecialchars($title_alignment) . ';">Frequently Asked Questions</h2>';
 
@@ -1639,7 +1775,7 @@ function faq_build_preview_same_as_global_renderer($db)
         foreach ($tab_labels as $tab_index => $label) {
             $out .= '<div class="bd-faq-tab-content' . ($tab_index === 0 ? ' active' : '') . '" id="faq-tab-content-' . $tab_index . '" style="display:' . ($tab_index === 0 ? 'block' : 'none') . ';">';
             foreach ($sample as $item) {
-                $out .= '<div class="bd-faq-tab-item" style="margin-bottom:24px;background:' . htmlspecialchars($card_background_color) . ';border-radius:8px;padding:20px;' . $item_box_style . '">';
+                $out .= '<div class="bd-faq-tab-item" style="margin-bottom:24px;background:' . htmlspecialchars($card_background_color) . ';border-radius:' . intval($card_radius) . 'px;padding:20px;' . $item_box_style . '">';
                 $out .= '<h3 class="bd-faq-question" style="font-size:' . intval($question_font_size) . 'px;color:' . htmlspecialchars($question_text_color) . ';margin:0 0 12px 0;font-weight:600;padding-bottom:12px;border-bottom:2px solid ' . htmlspecialchars($primary_color) . ';">' . htmlspecialchars($item['q']) . '</h3>';
                 $out .= '<div class="bd-faq-answer" style="font-size:' . intval($answer_font_size) . 'px;color:' . htmlspecialchars($answer_text_color) . ';line-height:1.7;padding-top:8px;">' . htmlspecialchars($item['a']) . '</div></div>';
             }
@@ -1680,7 +1816,7 @@ function faq_build_preview_same_as_global_renderer($db)
         $out .= '<div class="bd-faq-sidebar-content" style="flex:1;">';
         $out .= '<div id="faq-group-preview" style="margin-bottom:40px;">';
         foreach ($sample as $i => $item) {
-            $out .= '<div class="bd-faq-accordion-item" style="margin-bottom:16px;background:' . htmlspecialchars($card_background_color) . ';border-radius:8px;overflow:hidden;' . $item_box_style . '">';
+            $out .= '<div class="bd-faq-accordion-item" style="margin-bottom:16px;background:' . htmlspecialchars($card_background_color) . ';border-radius:' . intval($card_radius) . 'px;overflow:hidden;' . $item_box_style . '">';
             $out .= '<div class="bd-faq-header" onclick="toggleFaqAccordion(' . $i . ')" style="padding:16px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;">';
             $out .= '<h3 class="bd-faq-question" style="font-size:' . intval($question_font_size) . 'px;color:' . htmlspecialchars($question_text_color) . ';margin:0;">' . htmlspecialchars($item['q']) . '</h3>';
             $out .= '<i class="fa fa-chevron-down bd-faq-icon" id="faq-icon-' . $i . '"></i></div>';
@@ -1692,7 +1828,7 @@ function faq_build_preview_same_as_global_renderer($db)
         $out .= '<div class="bd-faq-persona">';
         $persona_labels = array('General', 'Account');
         foreach ($persona_labels as $pi => $pname) {
-            $out .= '<div class="bd-faq-persona-section" style="margin-bottom:40px;padding:24px;background:' . htmlspecialchars($card_background_color) . ';border-radius:12px;">';
+            $out .= '<div class="bd-faq-persona-section" style="margin-bottom:40px;padding:24px;background:' . htmlspecialchars($card_background_color) . ';border-radius:' . intval($card_radius) . 'px;">';
             $out .= '<h3 style="font-size:20px;color:' . htmlspecialchars($primary_color) . ';margin-bottom:20px;font-weight:600;">' . htmlspecialchars($pname) . '</h3>';
             foreach ($sample as $i => $item) {
                 $idx = $pi * 10 + $i;
@@ -1708,7 +1844,7 @@ function faq_build_preview_same_as_global_renderer($db)
         $out .= '</div>';
     } elseif ($layout_type === 'conversational') {
         $out .= '<div class="bd-faq-conversational" style="max-width:800px;margin:0 auto;">';
-        $out .= '<div class="bd-faq-chat-container" style="background:' . htmlspecialchars($card_background_color) . ';border-radius:12px;padding:24px;min-height:400px;display:flex;flex-direction:column;">';
+        $out .= '<div class="bd-faq-chat-container" style="background:' . htmlspecialchars($card_background_color) . ';border-radius:' . intval($card_radius) . 'px;padding:24px;min-height:400px;display:flex;flex-direction:column;">';
         $out .= '<div class="bd-faq-chat-messages" id="faq-chat-messages-preview" style="flex:1;margin-bottom:20px;overflow-y:auto;">';
         $out .= '<div class="bd-faq-chat-bot" style="margin-bottom:16px;display:flex;gap:12px;">';
         $out .= '<div style="width:40px;height:40px;background:' . htmlspecialchars($primary_color) . ';border-radius:50%;display:flex;align-items:center;justify-content:center;color:white;flex-shrink:0;"><i class="fa fa-robot"></i></div>';
@@ -1723,9 +1859,9 @@ function faq_build_preview_same_as_global_renderer($db)
         }
         $out .= '</div></div></div>';
     } elseif ($layout_type === 'video-multimedia') {
-        $out .= '<div class="bd-faq-video" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:24px;">';
+        $out .= '<div class="bd-faq-video" style="display:grid;grid-template-columns:repeat(' . $video_columns . ',1fr);gap:24px;">';
         foreach ($sample as $i => $item) {
-            $out .= '<div class="bd-faq-video-item" style="background:' . htmlspecialchars($card_background_color) . ';border-radius:12px;padding:24px;box-shadow:0 4px 12px rgba(0,0,0,0.1);">';
+            $out .= '<div class="bd-faq-video-item" style="background:' . htmlspecialchars($card_background_color) . ';border-radius:' . intval($card_radius) . 'px;padding:24px;box-shadow:0 4px 12px rgba(0,0,0,0.1);">';
             $out .= '<div style="width:100%;height:120px;background:rgba(0,0,0,0.1);border-radius:8px;margin-bottom:16px;display:flex;align-items:center;justify-content:center;"><i class="fa fa-play-circle" style="font-size:48px;color:' . htmlspecialchars($primary_color) . ';"></i></div>';
             $out .= '<h3 class="bd-faq-question" style="font-size:' . intval($question_font_size) . 'px;color:' . htmlspecialchars($question_text_color) . ';margin-bottom:12px;font-weight:600;">' . htmlspecialchars($item['q']) . '</h3>';
             $out .= '<div class="bd-faq-answer" style="font-size:' . intval($answer_font_size) . 'px;color:' . htmlspecialchars($answer_text_color) . ';line-height:1.6;">' . htmlspecialchars($item['a']) . '</div></div>';
@@ -1738,7 +1874,7 @@ function faq_build_preview_same_as_global_renderer($db)
         foreach ($sample as $item) {
             $out .= '<div class="bd-faq-step-item" style="position:relative;margin-bottom:32px;padding-left:60px;">';
             $out .= '<div style="position:absolute;left:8px;width:24px;height:24px;background:' . htmlspecialchars($primary_color) . ';border-radius:50%;display:flex;align-items:center;justify-content:center;color:white;font-weight:bold;font-size:14px;">' . $step_num . '</div>';
-            $out .= '<div style="background:' . htmlspecialchars($card_background_color) . ';padding:20px;border-radius:8px;box-shadow:0 2px 8px rgba(0,0,0,0.1);">';
+            $out .= '<div style="background:' . htmlspecialchars($card_background_color) . ';padding:20px;border-radius:' . intval($card_radius) . 'px;box-shadow:0 2px 8px rgba(0,0,0,0.1);">';
             $out .= '<h3 class="bd-faq-question" style="font-size:' . intval($question_font_size) . 'px;color:' . htmlspecialchars($question_text_color) . ';margin-bottom:12px;font-weight:600;">' . htmlspecialchars($item['q']) . '</h3>';
             $out .= '<div class="bd-faq-answer" style="font-size:' . intval($answer_font_size) . 'px;color:' . htmlspecialchars($answer_text_color) . ';line-height:1.7;">' . htmlspecialchars($item['a']) . '</div></div></div>';
             $step_num++;
@@ -1747,7 +1883,7 @@ function faq_build_preview_same_as_global_renderer($db)
     } else {
         $out .= '<div class="bd-faq-accordion">';
         foreach ($sample as $i => $item) {
-            $out .= '<div class="bd-faq-accordion-item" style="margin-bottom:16px;background:' . htmlspecialchars($card_background_color) . ';border-radius:8px;overflow:hidden;' . $item_box_style . '">';
+            $out .= '<div class="bd-faq-accordion-item" style="margin-bottom:16px;background:' . htmlspecialchars($card_background_color) . ';border-radius:' . intval($card_radius) . 'px;overflow:hidden;' . $item_box_style . '">';
             $out .= '<div class="bd-faq-header" onclick="toggleFaqAccordion(' . $i . ')" style="padding:16px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;">';
             $out .= '<h3 class="bd-faq-question" style="margin:0;font-size:' . intval($question_font_size) . 'px;color:' . htmlspecialchars($question_text_color) . ';font-weight:600;">' . htmlspecialchars($item['q']) . '</h3>';
             $out .= '<i class="fa fa-chevron-down bd-faq-icon" id="faq-icon-' . $i . '"></i></div>';
@@ -1841,7 +1977,11 @@ function faq_build_preview_same_as_global_renderer($db)
         if (!isVisible) { el.style.display = "flex"; }
     }
     </script>';
-    return array('html' => $out . $script, 'css_url' => $css_url, 'primary_color' => $primary_color, 'font_family_css' => $font_family_css);
+    $preview_font_family_css = 'inherit';
+    if ($is_custom || $premade_font_mode === 'custom_font') {
+        $preview_font_family_css = $font_family_css;
+    }
+    return array('html' => $out . $script, 'css_url' => $css_url, 'primary_color' => $primary_color, 'font_family_css' => $preview_font_family_css);
 }
 
 /**
@@ -1854,8 +1994,15 @@ function handle_faq_preview_document($db)
         $result = faq_build_preview_same_as_global_renderer($db);
         $body = isset($result['html']) ? $result['html'] : '';
         $css_url = isset($result['css_url']) ? $result['css_url'] : null;
-        $primary_color = isset($result['primary_color']) ? $result['primary_color'] : '#276ccf';
+        $primary_color = (isset($result['primary_color']) && trim((string) $result['primary_color']) !== '')
+            ? $result['primary_color']
+            : '#276ccf';
+        $active_header_text_color = faq_contrast_text_color($primary_color, '#ffffff', '#111827');
         $font_family_css = isset($result['font_family_css']) ? $result['font_family_css'] : 'system-ui, sans-serif';
+        $font_family_css_safe = preg_replace('/[^a-zA-Z0-9,\s"-]/', '', $font_family_css);
+        if (empty($font_family_css_safe)) {
+            $font_family_css_safe = 'inherit';
+        }
         $head = '<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">';
         $head .= '<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/4.7.0/css/font-awesome.min.css" crossorigin="anonymous">';
         if ($css_url) {
@@ -1864,7 +2011,7 @@ function handle_faq_preview_document($db)
             $head .= '<style>.bd-faq-container{width:100%;margin:0 auto;}.bd-faq-accordion-item{border:1px solid #e5e7eb;border-radius:8px;margin-bottom:1rem;}.bd-faq-header:hover{opacity:0.95;}.bd-faq-icon{transition:transform 0.3s;}.bd-faq-icon.open{transform:rotate(180deg);}.bd-faq-body.active{max-height:2000px;}.bd-faq-chat-bot-answer{display:flex;gap:12px;}</style>';
         }
         /* Scope to body.faq-preview-doc so iframe body CSS does not conflict with main page */
-        $head .= '<style>.bd-faq-container .bd-faq-header.active,.bd-faq-accordion-item .bd-faq-header.active{background:' . htmlspecialchars($primary_color) . ' !important;color:#fff !important;border-left:none !important;}.bd-faq-header.active .bd-faq-question,.bd-faq-header.active h3,.bd-faq-header.active h4,.bd-faq-header.active .bd-faq-icon,.bd-faq-header.active .fa{color:#fff !important;}body.faq-preview-doc{margin:0;padding:16px;min-height:280px;font-family:' . htmlspecialchars($font_family_css) . ';background:#f1f5f9;width:100%;box-sizing:border-box;}.faq-preview-doc .faq-preview-zoom-wrap{zoom:0.82;width:100%;box-sizing:border-box;}.faq-preview-doc .bd-faq-container{box-sizing:border-box;}</style>';
+        $head .= '<style>.bd-faq-container .bd-faq-header.active,.bd-faq-accordion-item .bd-faq-header.active{background:' . htmlspecialchars($primary_color) . ' !important;color:' . htmlspecialchars($active_header_text_color) . ' !important;border-left:none !important;}.bd-faq-header.active .bd-faq-question,.bd-faq-header.active h3,.bd-faq-header.active h4,.bd-faq-header.active .bd-faq-icon,.bd-faq-header.active .fa{color:' . htmlspecialchars($active_header_text_color) . ' !important;}body.faq-preview-doc{margin:0;padding:16px;min-height:280px;font-family:' . $font_family_css_safe . ';background:#f1f5f9;width:100%;box-sizing:border-box;}.faq-preview-doc .faq-preview-zoom-wrap{zoom:0.82;width:100%;box-sizing:border-box;}.faq-preview-doc .bd-faq-container{box-sizing:border-box;}</style>';
         $doc = '<!DOCTYPE html><html><head>' . $head . '</head><body class="faq-preview-doc"><div class="faq-preview-zoom-wrap">' . $body . '</div></body></html>';
         return array('status' => 'success', 'html' => $doc);
     } catch (Exception $e) {
@@ -1892,9 +2039,13 @@ function handle_reset_design_settings($db)
         'title_font_size' => '32',
         'question_font_size' => '18',
         'answer_font_size' => '16',
+        'font_family' => 'system',
+        'premade_font_mode' => 'template_default',
+        'template_lock_mode' => 'flexible',
         'container_width' => '900',
         'card_style' => 'shadow',
         'grid_columns' => '3',
+        'video_columns' => '3',
         'card_radius' => '12',
         'card_padding' => '24',
         'card_icon_url' => '',
@@ -1953,6 +2104,395 @@ function faq_page_design_scope($page_id, $data_id, $page_type) {
         return 'page_' . intval($page_id);
     }
     return '';
+}
+
+function faq_run_auto_migrations($db, $collect_messages = false)
+{
+    $messages = array();
+    $changed = false;
+    $target_version = 1;
+    $current_version = 0;
+
+    $version_sql = "SELECT setting_value FROM faq_design_settings WHERE setting_key = 'faq_migration_version' LIMIT 1";
+    if (function_exists('mysql') && is_string($db)) {
+        $version_res = mysql($db, $version_sql);
+    } else {
+        $version_res = mysql_query($version_sql, $db);
+    }
+    if ($version_res && mysql_num_rows($version_res) > 0) {
+        $row = mysql_fetch_assoc($version_res);
+        $current_version = intval(isset($row['setting_value']) ? $row['setting_value'] : 0);
+    }
+
+    if ($current_version >= $target_version) {
+        if ($collect_messages) {
+            $messages[] = 'Schema check: up to date.';
+        }
+        return array('changed' => false, 'messages' => $messages, 'version' => $current_version);
+    }
+
+    // Ensure canonical relation table exists.
+    $create_group_questions_sql = "CREATE TABLE IF NOT EXISTS `faq_group_questions` (
+        `id` INT(11) NOT NULL AUTO_INCREMENT,
+        `group_id` INT(11) NOT NULL,
+        `question_id` INT(11) NOT NULL,
+        `sort_order` INT(11) NOT NULL DEFAULT 0,
+        PRIMARY KEY (`id`),
+        UNIQUE KEY `uniq_group_question` (`group_id`, `question_id`),
+        KEY `idx_group_id` (`group_id`),
+        KEY `idx_question_id` (`question_id`)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci";
+    if (function_exists('mysql') && is_string($db)) {
+        mysql($db, $create_group_questions_sql);
+    } else {
+        mysql_query($create_group_questions_sql, $db);
+    }
+
+    // Migrate legacy table faq_question_groups -> faq_group_questions if it exists.
+    $legacy_exists = false;
+    $legacy_sql = "SHOW TABLES LIKE 'faq_question_groups'";
+    if (function_exists('mysql') && is_string($db)) {
+        $legacy_res = mysql($db, $legacy_sql);
+    } else {
+        $legacy_res = mysql_query($legacy_sql, $db);
+    }
+    if ($legacy_res && mysql_num_rows($legacy_res) > 0) {
+        $legacy_exists = true;
+    }
+
+    if ($legacy_exists) {
+        $migrate_sql = "INSERT INTO faq_group_questions (group_id, question_id, sort_order)
+                        SELECT l.group_id, l.question_id,
+                               COALESCE((SELECT MAX(g2.sort_order) + 1 FROM faq_group_questions g2 WHERE g2.group_id = l.group_id), 1) as next_sort
+                        FROM faq_question_groups l
+                        LEFT JOIN faq_group_questions g ON g.group_id = l.group_id AND g.question_id = l.question_id
+                        WHERE g.id IS NULL";
+        if (function_exists('mysql') && is_string($db)) {
+            mysql($db, $migrate_sql);
+        } else {
+            mysql_query($migrate_sql, $db);
+        }
+        $changed = true;
+        if ($collect_messages) {
+            $messages[] = 'Migrated legacy table faq_question_groups into faq_group_questions.';
+        }
+    }
+
+    // Ensure faq_page_assignments has show_title.
+    $show_title_exists = false;
+    $check_show_title_sql = "SHOW COLUMNS FROM faq_page_assignments LIKE 'show_title'";
+    if (function_exists('mysql') && is_string($db)) {
+        $check_show_title_res = mysql($db, $check_show_title_sql);
+    } else {
+        $check_show_title_res = mysql_query($check_show_title_sql, $db);
+    }
+    if ($check_show_title_res && mysql_num_rows($check_show_title_res) > 0) {
+        $show_title_exists = true;
+    }
+    if (!$show_title_exists) {
+        $alter_show_title_sql = "ALTER TABLE faq_page_assignments ADD COLUMN show_title TINYINT(1) NOT NULL DEFAULT 1";
+        if (function_exists('mysql') && is_string($db)) {
+            mysql($db, $alter_show_title_sql);
+        } else {
+            mysql_query($alter_show_title_sql, $db);
+        }
+        $changed = true;
+        if ($collect_messages) {
+            $messages[] = 'Added faq_page_assignments.show_title column.';
+        }
+    }
+
+    // Ensure faq_page_assignments has merge_groups.
+    $merge_exists = false;
+    $check_merge_sql = "SHOW COLUMNS FROM faq_page_assignments LIKE 'merge_groups'";
+    if (function_exists('mysql') && is_string($db)) {
+        $check_merge_res = mysql($db, $check_merge_sql);
+    } else {
+        $check_merge_res = mysql_query($check_merge_sql, $db);
+    }
+    if ($check_merge_res && mysql_num_rows($check_merge_res) > 0) {
+        $merge_exists = true;
+    }
+    if (!$merge_exists) {
+        $alter_merge_sql = "ALTER TABLE faq_page_assignments ADD COLUMN merge_groups TINYINT(1) NOT NULL DEFAULT 0";
+        if (function_exists('mysql') && is_string($db)) {
+            mysql($db, $alter_merge_sql);
+        } else {
+            mysql_query($alter_merge_sql, $db);
+        }
+        $changed = true;
+        if ($collect_messages) {
+            $messages[] = 'Added faq_page_assignments.merge_groups column.';
+        }
+    }
+
+    // Ensure override table exists.
+    faq_ensure_page_design_overrides_table($db);
+
+    // Ensure new design settings keys exist.
+    $defaults = array(
+        'premade_font_mode' => 'template_default',
+        'template_lock_mode' => 'flexible'
+    );
+    foreach ($defaults as $key => $val) {
+        if (function_exists('mysql_real_escape_string') && !is_string($db)) {
+            $k = mysql_real_escape_string($key, $db);
+            $v = mysql_real_escape_string($val, $db);
+        } else {
+            $k = addslashes($key);
+            $v = addslashes($val);
+        }
+        $ins = "INSERT INTO faq_design_settings (setting_key, setting_value) VALUES ('$k', '$v') ON DUPLICATE KEY UPDATE setting_value = setting_value";
+        if (function_exists('mysql') && is_string($db)) {
+            mysql($db, $ins);
+        } else {
+            mysql_query($ins, $db);
+        }
+    }
+
+    if ($changed) {
+        if (function_exists('mysql_real_escape_string') && !is_string($db)) {
+            $ver = mysql_real_escape_string((string) $target_version, $db);
+        } else {
+            $ver = addslashes((string) $target_version);
+        }
+        $set_ver_sql = "INSERT INTO faq_design_settings (setting_key, setting_value) VALUES ('faq_migration_version', '$ver')
+                        ON DUPLICATE KEY UPDATE setting_value = '$ver'";
+        if (function_exists('mysql') && is_string($db)) {
+            mysql($db, $set_ver_sql);
+        } else {
+            mysql_query($set_ver_sql, $db);
+        }
+    } elseif ($collect_messages) {
+        $messages[] = 'No legacy schema issues detected.';
+    }
+
+    return array('changed' => $changed, 'messages' => $messages, 'version' => $target_version);
+}
+
+function handle_check_design_consistency($db)
+{
+    $issues = array();
+    $warnings = array();
+
+    $allowed_keys = array(
+        'design_preset', 'layout_type', 'title_alignment', 'font_family', 'premade_font_mode', 'template_lock_mode',
+        'primary_color', 'background_color', 'card_background_color', 'text_color', 'title_text_color', 'question_text_color', 'answer_text_color',
+        'title_font_size', 'question_font_size', 'answer_font_size', 'container_width', 'card_style', 'grid_columns', 'video_columns',
+        'card_radius', 'card_padding', 'card_icon_url', 'card_icon_shape',
+        'template_bg_minimal', 'template_bg_split', 'template_bg_colorful', 'template_bg_modern', 'template_bg_simple', 'template_bg_card', 'template_bg_classic'
+    );
+
+    $validators = array(
+        'design_preset' => '/^(custom|minimal|split|colorful|modern|simple|card|classic)$/',
+        'layout_type' => '/^(accordion|search-first|tabbed|single-column|grid-card|sidebar|persona-based|conversational|video-multimedia|step-by-step)$/',
+        'title_alignment' => '/^(left|center|right)$/',
+        'font_family' => '/^(system|arial|helvetica|georgia|times|courier|verdana|roboto|open-sans|lato|montserrat|poppins|inter)$/',
+        'premade_font_mode' => '/^(template_default|website_font|custom_font)$/',
+        'template_lock_mode' => '/^(strict|flexible)$/',
+        'card_style' => '/^(minimal|shadow|elevated|bordered|simple|flat)$/',
+        'card_icon_shape' => '/^(circle|original)$/'
+    );
+
+    $numeric_ranges = array(
+        'title_font_size' => array(12, 72),
+        'question_font_size' => array(12, 36),
+        'answer_font_size' => array(12, 24),
+        'grid_columns' => array(1, 4),
+        'video_columns' => array(1, 4),
+        'card_radius' => array(0, 50),
+        'card_padding' => array(8, 48)
+    );
+
+    $global_settings = array();
+    $sql = "SELECT setting_key, setting_value FROM faq_design_settings";
+    if (function_exists('mysql') && is_string($db)) {
+        $res = mysql($db, $sql);
+    } else {
+        $res = mysql_query($sql, $db);
+    }
+    if ($res && mysql_num_rows($res) > 0) {
+        while ($row = mysql_fetch_assoc($res)) {
+            $global_settings[$row['setting_key']] = $row['setting_value'];
+        }
+    }
+
+    $scopes = array();
+    $scope_sql = "SELECT DISTINCT scope FROM faq_page_design_overrides ORDER BY scope ASC";
+    if (function_exists('mysql') && is_string($db)) {
+        $scope_res = mysql($db, $scope_sql);
+    } else {
+        $scope_res = mysql_query($scope_sql, $db);
+    }
+    if ($scope_res && mysql_num_rows($scope_res) > 0) {
+        while ($row = mysql_fetch_assoc($scope_res)) {
+            $scopes[] = $row['scope'];
+        }
+    }
+
+    foreach ($scopes as $scope) {
+        $scope_issues = array();
+        $scope_warn = array();
+        $overrides = array();
+        $scope_esc = addslashes($scope);
+        $ov_sql = "SELECT setting_key, setting_value FROM faq_page_design_overrides WHERE scope = '$scope_esc'";
+        if (function_exists('mysql') && is_string($db)) {
+            $ov_res = mysql($db, $ov_sql);
+        } else {
+            $ov_res = mysql_query($ov_sql, $db);
+        }
+        if ($ov_res && mysql_num_rows($ov_res) > 0) {
+            while ($row = mysql_fetch_assoc($ov_res)) {
+                $overrides[$row['setting_key']] = $row['setting_value'];
+            }
+        }
+
+        if (!isset($overrides['design_preset']) || trim((string) $overrides['design_preset']) === '') {
+            $scope_warn[] = 'Missing design_preset override (falls back to global).';
+        }
+
+        foreach ($overrides as $key => $val) {
+            $v = trim((string) $val);
+            if (!in_array($key, $allowed_keys, true) && strpos($key, 'template_bg_') !== 0) {
+                $scope_warn[] = 'Unknown key: ' . $key;
+                continue;
+            }
+
+            if (isset($validators[$key]) && $v !== '' && !preg_match($validators[$key], $v)) {
+                $scope_issues[] = 'Invalid value for ' . $key . ': ' . $v;
+                continue;
+            }
+
+            if (isset($numeric_ranges[$key]) && $v !== '') {
+                $num = intval($v);
+                $min = $numeric_ranges[$key][0];
+                $max = $numeric_ranges[$key][1];
+                if ($num < $min || $num > $max) {
+                    $scope_issues[] = $key . ' out of range (' . $min . '-' . $max . '): ' . $v;
+                    continue;
+                }
+            }
+
+            if ((strpos($key, 'color') !== false || strpos($key, 'template_bg_') === 0) && $v !== '') {
+                $is_hex = preg_match('/^#?[0-9a-fA-F]{6}$/', $v);
+                $is_rgba = preg_match('/^rgba?\s*\(/', $v);
+                if (!$is_hex && !$is_rgba) {
+                    $scope_issues[] = 'Invalid color format for ' . $key . ': ' . $v;
+                }
+            }
+        }
+
+        if (!empty($scope_issues) || !empty($scope_warn)) {
+            $issues[] = array(
+                'scope' => $scope,
+                'errors' => $scope_issues,
+                'warnings' => $scope_warn
+            );
+        }
+    }
+
+    // Global quick checks
+    if (!isset($global_settings['design_preset']) || trim((string) $global_settings['design_preset']) === '') {
+        $warnings[] = 'Global design_preset is not set.';
+    }
+    if (!isset($global_settings['layout_type']) || trim((string) $global_settings['layout_type']) === '') {
+        $warnings[] = 'Global layout_type is not set.';
+    }
+
+    return array(
+        'status' => 'success',
+        'summary' => array(
+            'scope_count' => count($scopes),
+            'issues_found' => count($issues),
+            'global_warnings' => count($warnings)
+        ),
+        'global_warnings' => $warnings,
+        'scope_issues' => $issues
+    );
+}
+
+function handle_get_page_design_override_sources($db)
+{
+    $sources = array();
+    $seen = array();
+    $sql = "SELECT DISTINCT page_id, data_id, page_type FROM faq_page_assignments ORDER BY id DESC";
+    if (function_exists('mysql') && is_string($db)) {
+        $res = mysql($db, $sql);
+    } else {
+        $res = mysql_query($sql, $db);
+    }
+    if ($res && mysql_num_rows($res) > 0) {
+        while ($row = mysql_fetch_assoc($res)) {
+            $page_id = isset($row['page_id']) ? intval($row['page_id']) : 0;
+            $data_id = isset($row['data_id']) ? intval($row['data_id']) : 0;
+            $page_type = isset($row['page_type']) ? trim((string) $row['page_type']) : '';
+            $scope = faq_page_design_scope($page_id, $data_id, $page_type);
+            if ($scope === '' || isset($seen[$scope])) {
+                continue;
+            }
+            $seen[$scope] = true;
+
+            $label = $scope;
+            if ($page_id > 0) {
+                $seo_sql = "SELECT COALESCE(NULLIF(title,''), filename) as name FROM list_seo WHERE seo_id = " . $page_id . " LIMIT 1";
+                if (function_exists('mysql') && is_string($db)) {
+                    $seo_res = mysql($db, $seo_sql);
+                } else {
+                    $seo_res = mysql_query($seo_sql, $db);
+                }
+                if ($seo_res && mysql_num_rows($seo_res) > 0) {
+                    $seo_row = mysql_fetch_assoc($seo_res);
+                    $label = 'Page: ' . (isset($seo_row['name']) ? $seo_row['name'] : ('ID ' . $page_id));
+                } else {
+                    $label = 'Page ID: ' . $page_id;
+                }
+            } elseif ($data_id > 0) {
+                $dc_sql = "SELECT data_name FROM data_categories WHERE data_id = " . $data_id . " LIMIT 1";
+                if (function_exists('mysql') && is_string($db)) {
+                    $dc_res = mysql($db, $dc_sql);
+                } else {
+                    $dc_res = mysql_query($dc_sql, $db);
+                }
+                if ($dc_res && mysql_num_rows($dc_res) > 0) {
+                    $dc_row = mysql_fetch_assoc($dc_res);
+                    $label = 'Post Type: ' . (isset($dc_row['data_name']) ? $dc_row['data_name'] : ('ID ' . $data_id)) . ' (' . $page_type . ')';
+                } else {
+                    $label = 'Post Type ID: ' . $data_id . ' (' . $page_type . ')';
+                }
+            }
+
+            $sources[] = array(
+                'scope' => $scope,
+                'label' => $label,
+                'page_id' => $page_id,
+                'data_id' => $data_id,
+                'page_type' => $page_type
+            );
+        }
+    }
+    return array('status' => 'success', 'sources' => $sources);
+}
+
+function handle_get_page_design_overrides_by_scope($db)
+{
+    $scope = isset($_POST['scope']) ? trim((string) $_POST['scope']) : '';
+    if ($scope === '') {
+        return array('status' => 'error', 'message' => 'Invalid scope');
+    }
+    $scope_esc = addslashes($scope);
+    $sql = "SELECT setting_key, setting_value FROM faq_page_design_overrides WHERE scope = '$scope_esc'";
+    if (function_exists('mysql') && is_string($db)) {
+        $res = mysql($db, $sql);
+    } else {
+        $res = mysql_query($sql, $db);
+    }
+    $overrides = array();
+    if ($res && mysql_num_rows($res) > 0) {
+        while ($row = mysql_fetch_assoc($res)) {
+            $overrides[$row['setting_key']] = $row['setting_value'];
+        }
+    }
+    return array('status' => 'success', 'scope' => $scope, 'overrides' => $overrides);
 }
 
 function handle_get_page_design_overrides($db)
@@ -3539,7 +4079,7 @@ function render_assignments_table_html($result, $db, $public_domain = '')
                             <td>' . $show_title_badge . '</td>
                             <td class="faq-assignment-actions-cell">
                                 <div class="faq-assignment-actions-wrap">
-                                    <button class="faq-plugin-btn faq-plugin-btn-secondary faq-plugin-btn-sm" onclick="openPageDesignModal(' . ($row['page_id'] !== null ? intval($row['page_id']) : 'null') . ', ' . (isset($row['data_id']) && $row['data_id'] !== null ? intval($row['data_id']) : 'null') . ', ' . htmlspecialchars(json_encode(isset($row['page_type']) ? $row['page_type'] : '', JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT), ENT_QUOTES, 'UTF-8') . ', ' . htmlspecialchars(json_encode($row['display_name'], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT), ENT_QUOTES, 'UTF-8') . ')" title="Override design for this page"><i class="fa fa-paint-brush"></i> <span>Design</span></button>
+                                    <button class="faq-plugin-btn faq-plugin-btn-secondary faq-plugin-btn-sm" onclick="openPageDesignModal(' . ($row['page_id'] !== null ? intval($row['page_id']) : 'null') . ', ' . (isset($row['data_id']) && $row['data_id'] !== null ? intval($row['data_id']) : 'null') . ', ' . htmlspecialchars(json_encode(isset($row['page_type']) ? $row['page_type'] : '', JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT), ENT_QUOTES, 'UTF-8') . ', ' . htmlspecialchars(json_encode($display_name_processed, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT), ENT_QUOTES, 'UTF-8') . ')" title="Override design for this page"><i class="fa fa-paint-brush"></i> <span>Design</span></button>
                                     <button class="faq-plugin-btn faq-plugin-btn-secondary faq-plugin-btn-sm" onclick="orderPageGroups(' . ($row['page_id'] ?: ($row['data_id'] ?: 0)) . ', ' . htmlspecialchars(json_encode($row['display_name'], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT), ENT_QUOTES, 'UTF-8') . ', ' . htmlspecialchars(json_encode($row['assignment_type'] ?: 'static', JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT), ENT_QUOTES, 'UTF-8') . ', ' . htmlspecialchars(json_encode($row['page_type'] ?: '', JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT), ENT_QUOTES, 'UTF-8') . ')" title="Order Groups"><i class="fa fa-sort"></i> <span>Order</span></button>
                                     <button class="faq-plugin-btn faq-plugin-btn-primary faq-plugin-btn-sm" onclick="editAssignment(' . $assignment_json_escaped . ')" title="' . ($merge_badge ? 'Edit Merged Groups (edits all merged rows together)' : 'Edit') . '"><i class="fa fa-edit"></i> <span>Edit</span></button>
                                     <button class="faq-plugin-btn faq-plugin-btn-danger faq-plugin-btn-sm" onclick="deleteAssignment(' . $row['id'] . ')" title="Delete"><i class="fa fa-trash"></i> <span>Delete</span></button>
@@ -3694,13 +4234,25 @@ $website_color_defaults = getWebsiteColorDefaults($db);
 $layout_type = isset($design_settings['layout_type']) ? $design_settings['layout_type'] : 'accordion';
 $title_alignment = isset($design_settings['title_alignment']) ? $design_settings['title_alignment'] : 'center';
 $font_family = isset($design_settings['font_family']) ? $design_settings['font_family'] : 'system';
-$primary_color = isset($design_settings['primary_color']) ? $design_settings['primary_color'] : $website_color_defaults['primary_color'];
+$premade_font_mode = isset($design_settings['premade_font_mode']) ? $design_settings['premade_font_mode'] : 'template_default';
+$template_lock_mode = isset($design_settings['template_lock_mode']) ? $design_settings['template_lock_mode'] : 'flexible';
+if (!in_array($premade_font_mode, array('template_default', 'website_font', 'custom_font'), true)) {
+    $premade_font_mode = 'template_default';
+}
+if (!in_array($template_lock_mode, array('strict', 'flexible'), true)) {
+    $template_lock_mode = 'flexible';
+}
+$primary_color = (isset($design_settings['primary_color']) && trim((string) $design_settings['primary_color']) !== '')
+    ? $design_settings['primary_color']
+    : $website_color_defaults['primary_color'];
 $background_color = isset($design_settings['background_color']) ? $design_settings['background_color'] : $website_color_defaults['background_color'];
 $background_color_parsed = faq_parse_background_color($background_color);
 $card_background_color = isset($design_settings['card_background_color']) ? $design_settings['card_background_color'] : $website_color_defaults['card_background_color'];
 $text_color = isset($design_settings['text_color']) ? $design_settings['text_color'] : $website_color_defaults['text_color'];
 $title_text_color = isset($design_settings['title_text_color']) ? $design_settings['title_text_color'] : $text_color;
-$question_text_color = isset($design_settings['question_text_color']) ? $design_settings['question_text_color'] : $text_color;
+$question_text_color = (isset($design_settings['question_text_color']) && trim((string) $design_settings['question_text_color']) !== '')
+    ? $design_settings['question_text_color']
+    : $text_color;
 $answer_text_color = isset($design_settings['answer_text_color']) ? $design_settings['answer_text_color'] : $text_color;
 $title_font_size = isset($design_settings['title_font_size']) ? $design_settings['title_font_size'] : '32';
 $question_font_size = isset($design_settings['question_font_size']) ? $design_settings['question_font_size'] : '18';
@@ -3712,6 +4264,7 @@ $card_style = isset($design_settings['card_style']) ? $design_settings['card_sty
 
 // Grid/Card layout settings
 $grid_columns = isset($design_settings['grid_columns']) ? intval($design_settings['grid_columns']) : 3;
+$video_columns = isset($design_settings['video_columns']) ? intval($design_settings['video_columns']) : 3;
 $card_radius = isset($design_settings['card_radius']) ? intval($design_settings['card_radius']) : 12;
 $card_icon_url = isset($design_settings['card_icon_url']) ? $design_settings['card_icon_url'] : '';
 $card_icon_shape = isset($design_settings['card_icon_shape']) ? $design_settings['card_icon_shape'] : 'circle';
@@ -3869,6 +4422,48 @@ $design_config = array(
             console.error('FAQ Plugin: Error toggling advanced settings:', e);
         }
     };
+
+    window.saveBottomSettingsPublicDomain = async function() {
+        var publicDomain = ($('#settings_public_domain').val() || '').trim();
+        if (publicDomain && !publicDomain.match(/^https?:\/\/.+/)) {
+            showToast('error', 'Please enter a valid URL starting with http:// or https://');
+            return;
+        }
+        const response = await sendAjax('save_design_setting', {
+            setting_key: 'public_domain',
+            setting_value: publicDomain
+        }, null, true);
+        if (response && response.status === 'success') {
+            $('#public_domain').val(publicDomain);
+            showToast('success', 'Public domain saved.');
+            setTimeout(function() { location.reload(); }, 600);
+        } else {
+            showToast('error', (response && response.message) ? response.message : 'Failed to save public domain.');
+        }
+    };
+
+    window.saveBottomSettingsCdn = async function() {
+        var cdnUrl = ($('#settings_cdn_base_url').val() || '').trim();
+        const ownerCdn = <?php echo json_encode(FAQ_OWNER_CDN_URL); ?>;
+        var cdnToSave = (cdnUrl === ownerCdn) ? '' : cdnUrl;
+        const response = await sendAjax('save_design_setting', {
+            setting_key: 'cdn_base_url',
+            setting_value: cdnToSave
+        }, null, true);
+        if (response && response.status === 'success') {
+            $('#cdn_base_url').val(cdnUrl);
+            showToast('success', cdnToSave ? 'Custom CDN saved.' : 'Using default CDN.');
+        } else {
+            showToast('error', (response && response.message) ? response.message : 'Failed to save CDN.');
+        }
+    };
+
+    window.showHelpTopic = function(topicId) {
+        $('.faq-help-topic-panel').hide();
+        $('#' + topicId).show();
+        $('.faq-help-topic-btn').removeClass('active');
+        $('.faq-help-topic-btn[data-topic="' + topicId + '"]').addClass('active');
+    };
 </script>
 
 <style>
@@ -3948,6 +4543,11 @@ $design_config = array(
             <li class="nav-item">
                 <a class="nav-link" data-toggle="tab" href="#tab-priority">
                     <i class="fa fa-sort"></i> <strong>Set Priority</strong>
+                </a>
+            </li>
+            <li class="nav-item">
+                <a class="nav-link" data-toggle="tab" href="#tab-help">
+                    <i class="fa fa-question-circle"></i> <strong>Help</strong>
                 </a>
             </li>
         </ul>
@@ -4053,8 +4653,17 @@ $design_config = array(
                                         <option value="4" <?php echo $grid_columns == 4 ? 'selected' : ''; ?>>4</option>
                                     </select>
                                 </li>
-                                <li id="card_radius_wrapper" style="<?php echo $layout_type != 'grid-card' ? 'display: none;' : ''; ?>">
-                                    <label for="customization_card_radius">Rounded corners (px, Grid)</label>
+                                <li id="video_columns_wrapper" style="<?php echo $layout_type != 'video-multimedia' ? 'display: none;' : ''; ?>">
+                                    <label for="customization_video_columns">Cards per row (Video)</label>
+                                    <select name="video_columns" autocomplete="off" id="customization_video_columns" onchange="saveCustomizationSetting('video_columns', this.value)">
+                                        <option value="1" <?php echo $video_columns == 1 ? 'selected' : ''; ?>>1</option>
+                                        <option value="2" <?php echo $video_columns == 2 ? 'selected' : ''; ?>>2</option>
+                                        <option value="3" <?php echo $video_columns == 3 ? 'selected' : ''; ?>>3</option>
+                                        <option value="4" <?php echo $video_columns == 4 ? 'selected' : ''; ?>>4</option>
+                                    </select>
+                                </li>
+                                <li id="card_radius_wrapper">
+                                    <label for="customization_card_radius">Card corner radius (px)</label>
                                     <input type="number" name="card_radius" id="customization_card_radius" value="<?php echo htmlspecialchars($card_radius); ?>" min="0" max="50" onchange="saveCustomizationSetting('card_radius', this.value)" placeholder="12">
                                 </li>
                                 <li>
@@ -4241,56 +4850,6 @@ $design_config = array(
                                 </li>
                             </ul>
                         </div>
-                        <!-- Section: Reset & Advanced -->
-                        <div class="setting_holder accordion-section">
-                            <h2 class="accordion-header" role="tab" tabindex="0">
-                                Reset &amp; Advanced
-                                <a class="expand_module" href="#" aria-expanded="false"><i class="fa fa-chevron-down"></i></a>
-                            </h2>
-                            <ul class="inline_list accordion-content" role="tabpanel">
-                                <li>
-                                    <label for="public_domain">Public domain (preview links)</label>
-                                    <div class="input-group">
-                                        <input type="text" name="public_domain" id="public_domain"
-                                            placeholder="https://yourdomain.com (leave empty for auto-detect)"
-                                            value="<?php echo htmlspecialchars(isset($design_settings['public_domain']) ? $design_settings['public_domain'] : ''); ?>">
-                                        <span class="input-group-append">
-                                            <button class="faq-plugin-btn faq-plugin-btn-primary" onclick="savePublicDomain()" type="button"><i class="fa fa-save"></i> Save</button>
-                                        </span>
-                                    </div>
-                                    <small class="text-muted" style="display: block; margin-top: 4px;">
-                                        <strong>Current:</strong> <code><?php echo htmlspecialchars($public_domain); ?></code>. Used for preview URLs in Page Assignment.
-                                    </small>
-                                </li>
-                                <li>
-                                    <label for="cdn_base_url">CDN base URL (optional)</label>
-                                    <div class="input-group">
-                                        <input type="text" name="cdn_base_url" id="cdn_base_url"
-                                            placeholder="<?php echo htmlspecialchars(FAQ_OWNER_CDN_URL); ?>"
-                                            value="<?php echo htmlspecialchars($cdn_base_url); ?>">
-                                        <div class="input-group-append">
-                                            <button class="faq-plugin-btn faq-plugin-btn-primary" onclick="saveCdnUrl()" type="button"><i class="fa fa-save"></i> Save</button>
-                                        </div>
-                                    </div>
-                                    <small class="text-muted" style="display: block; margin-top: 4px;">
-                                        <?php 
-                                        $is_custom_cdn = isset($design_settings['cdn_base_url']) && !empty($design_settings['cdn_base_url']);
-                                        $current_cdn = $is_custom_cdn ? $design_settings['cdn_base_url'] : FAQ_OWNER_CDN_URL;
-                                        ?>
-                                        <strong>Current:</strong> <?php if ($is_custom_cdn): ?><span style="color: #3b82f6;">Custom CDN</span><?php else: ?><span style="color: #10b981;">Owner's CDN</span><?php endif; ?> &ndash; <code><?php echo htmlspecialchars(rtrim($current_cdn, '/') . '/tools/faq-[design].css'); ?></code>
-                                    </small>
-                                </li>
-                                <li>
-                                    <label>Reset design</label>
-                                    <div class="faq-reset-design-row">
-                                        <span class="faq-reset-design-text">Reset all customization to default values</span>
-                                        <button type="button" class="faq-plugin-btn faq-plugin-btn-secondary faq-reset-design-btn" onclick="resetDesignSettings()">
-                                            <i class="fa fa-undo"></i> Reset to Default
-                                        </button>
-                                    </div>
-                                </li>
-                            </ul>
-                        </div>
                     </div>
                         </div>
                         <div class="faq-custom-layout-preview">
@@ -4347,7 +4906,7 @@ $design_config = array(
                         function initFaqSpectrumPickers() {
                             if (typeof jQuery === 'undefined' || !jQuery.fn.spectrum) return;
                             var $ = jQuery;
-                            $('.faq-spectrum-input').each(function() {
+                            $('.faq-spectrum-input').filter(function() { return !$(this).closest('#pageDesignModal').length; }).each(function() {
                                 var $el = $(this);
                                 if ($el.data('spectrum')) return;
                                 var setting = $el.data('setting');
@@ -4372,6 +4931,64 @@ $design_config = array(
                                     }
                                 });
                             });
+                            $('.faq-template-bg-spectrum').filter(function() { return !$(this).closest('#pageDesignModal').length; }).each(function() {
+                                var $el = $(this);
+                                if ($el.data('spectrum')) return;
+                                var templateKey = $el.data('template-key');
+                                $el.spectrum({
+                                    showInput: true,
+                                    showButtons: true,
+                                    showAlpha: false,
+                                    preferredFormat: 'hex',
+                                    containerClassName: 'faq-template-grid-tpl-spectrum',
+                                    replacerClassName: 'faq-template-grid-tpl-replacer',
+                                    appendTo: 'body',
+                                    show: function() {
+                                        var inst = $el.data('spectrum');
+                                        var $replacer = (inst && inst.replacer && inst.replacer.length) ? inst.replacer : $el.siblings('.faq-template-grid-tpl-replacer').first();
+                                        var trigger = ($replacer && $replacer[0]) ? $replacer[0] : null;
+                                        if (!trigger) return;
+                                        function positionPicker() {
+                                            var rect = trigger.getBoundingClientRect();
+                                            var $c = (inst && inst.container) || $('body .sp-container.faq-template-grid-tpl-spectrum').last() || $('body .faq-template-grid-tpl-spectrum').last();
+                                            if (!$c || !$c.length) return false;
+                                            $c.css({ position: 'fixed', top: (rect.bottom + 6) + 'px', left: Math.max(6, rect.left) + 'px' });
+                                            return true;
+                                        }
+                                        if (!positionPicker()) setTimeout(positionPicker, 0);
+                                        setTimeout(positionPicker, 50);
+                                    },
+                                    change: function(c) {
+                                        if (!c) return;
+                                        var val = c.toHexString();
+                                        $el.val(val);
+                                        $('.faq-template-bg-swatch[data-template-key="' + templateKey + '"]').css('background-color', val);
+                                        if (typeof window.saveTemplateBgColor === 'function') window.saveTemplateBgColor(templateKey, val);
+                                        if (typeof window.refreshFaqLivePreviewDebounced === 'function') window.refreshFaqLivePreviewDebounced();
+                                    }
+                                });
+                            });
+                            $(document).off('click.faqTemplateBgSwatch', '.faq-template-bg-swatch').on('click.faqTemplateBgSwatch', '.faq-template-bg-swatch', function(e) {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                var templateKey = $(this).data('template-key');
+                                if (!templateKey) return;
+                                var $spec = $('#template_bg_' + templateKey + '_spectrum');
+                                if (!$spec.length || typeof $spec.spectrum !== 'function') return;
+                                var inst = $spec.data('spectrum');
+                                if (inst && inst.replacer && inst.replacer.length) {
+                                    inst.replacer.trigger('click');
+                                } else {
+                                    $spec.spectrum('show');
+                                }
+                            });
+                            $(document).off('click.faqTemplateBgReset', '.faq-template-bg-reset').on('click.faqTemplateBgReset', '.faq-template-bg-reset', function(e) {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                var templateKey = $(this).data('template-key');
+                                if (!templateKey) return;
+                                if (typeof window.resetTemplateBgColor === 'function') window.resetTemplateBgColor(templateKey, e);
+                            });
                         }
                         if (document.readyState === 'loading') {
                             document.addEventListener('DOMContentLoaded', initFaqSpectrumPickers);
@@ -4392,6 +5009,21 @@ $design_config = array(
                             <span class="faq-premade-templates-badge">READY TO USE</span>
                             <p class="faq-premade-templates-desc">Professional, production-ready templates. Some have fixed layouts (only colors customizable), others allow full customization of layout and colors.</p>
                         </div>
+                        <div class="faq-template-typography-row">
+                            <label for="customization_premade_font_mode" class="faq-template-typography-label">Text Style</label>
+                            <select name="premade_font_mode" id="customization_premade_font_mode" class="faq-plugin-select faq-template-typography-select" onchange="saveCustomizationSetting('premade_font_mode', this.value, true)">
+                                <option value="template_default" <?php echo $premade_font_mode === 'template_default' ? 'selected' : ''; ?>>Template Default</option>
+                                <option value="website_font" <?php echo $premade_font_mode === 'website_font' ? 'selected' : ''; ?>>Match Website Font</option>
+                                <option value="custom_font" <?php echo $premade_font_mode === 'custom_font' ? 'selected' : ''; ?>>Use Custom Font</option>
+                            </select>
+                            <label for="customization_template_lock_mode" class="faq-template-typography-label" style="margin-left: 10px;">Template Rules</label>
+                            <select name="template_lock_mode" id="customization_template_lock_mode" class="faq-plugin-select faq-template-typography-select" onchange="saveCustomizationSetting('template_lock_mode', this.value, true)">
+                                <option value="strict" <?php echo $template_lock_mode === 'strict' ? 'selected' : ''; ?>>Locked (Background + Text Style only)</option>
+                                <option value="flexible" <?php echo $template_lock_mode === 'flexible' ? 'selected' : ''; ?>>Open (Allow current overrides)</option>
+                            </select>
+                            <button type="button" class="faq-plugin-btn faq-plugin-btn-secondary faq-plugin-btn-sm" onclick="resetOnlyTemplateColors()"><i class="fa fa-tint"></i> Reset template colors</button>
+                            <button type="button" class="faq-plugin-btn faq-plugin-btn-secondary faq-plugin-btn-sm" onclick="resetOnlyTypography()"><i class="fa fa-font"></i> Reset text style</button>
+                        </div>
                         <p class="faq-premade-templates-color-tip">
                             <i class="fa fa-info-circle"></i> Click the <strong>colored circle</strong> on a card to change its background color; click the <strong>reset circle</strong> <i class="fa fa-undo"></i> to restore the default.
                         </p>
@@ -4406,7 +5038,8 @@ $design_config = array(
                                             <img src="<?php echo htmlspecialchars($design_info['preview_image_small']); ?>"
                                                 alt="<?php echo htmlspecialchars($design_info['name']); ?> Preview"
                                                 class="faq-preview-thumbnail"
-                                                onerror="this.src='data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNDAwIiBoZWlnaHQ9IjMwMCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48cmVjdCB3aWR0aD0iNDAwIiBoZWlnaHQ9IjMwMCIgZmlsbD0iI2Y1ZjdmYSIvPjx0ZXh0IHg9IjUwJSIgeT0iNTAlIiBmb250LWZhbWlseT0iQXJpYWwiIGZvbnQtc2l6ZT0iMTgiIGZpbGw9IiM2NDc0OGIiIHRleHQtYW5jaG9yPSJtaWRkbGUiIGR5PSIuM2VtIj5QcmV2aWV3IEltYWdlPC90ZXh0Pjwvc3ZnPg==';">
+                                                data-preview-fallback="<?php echo htmlspecialchars(isset($design_info['preview_image']) ? $design_info['preview_image'] : ''); ?>"
+                                                onerror="var f=this.getAttribute('data-preview-fallback'); if(f){ this.onerror=null; this.src=f; } else { this.src='data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNDAwIiBoZWlnaHQ9IjMwMCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48cmVjdCB3aWR0aD0iNDAwIiBoZWlnaHQ9IjMwMCIgZmlsbD0iI2Y1ZjdmYSIvPjx0ZXh0IHg9IjUwJSIgeT0iNTAlIiBmb250LWZhbWlseT0iQXJpYWwiIGZvbnQtc2l6ZT0iMTgiIGZpbGw9IiM2NDc0OGIiIHRleHQtYW5jaG9yPSJtaWRkbGUiIGR5PSIuM2VtIj5QcmV2aWV3IEltYWdlPC90ZXh0Pjwvc3ZnPg=='; }">
                                         </div>
                                         <?php if ($active_design == $design_key): ?>
                                             <div class="faq-design-active-badge">
@@ -4454,6 +5087,52 @@ $design_config = array(
                                 </div>
                             </div>
                         <?php endforeach; ?>
+                    </div>
+                </div>
+                <div class="faq-design-settings-launcher" style="margin-top: 14px; border-top: 1px solid #e5e9f0; padding-top: 12px;">
+                    <button type="button" class="faq-plugin-btn faq-plugin-btn-secondary faq-plugin-btn-sm" onclick="toggleAdvancedSettings()">
+                        <i class="fa fa-cog"></i> Settings
+                    </button>
+                    <div id="advanced_settings_section" style="display: none; margin-top: 10px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px;">
+                        <div class="row" style="margin-bottom: 10px;">
+                            <div class="col-md-6" style="margin-bottom: 8px;">
+                                <label for="settings_public_domain" class="faq-plugin-label">Public domain (preview links)</label>
+                                <div class="input-group">
+                                    <input type="text" id="settings_public_domain" class="faq-plugin-input" placeholder="https://yourdomain.com" value="<?php echo htmlspecialchars(isset($design_settings['public_domain']) ? $design_settings['public_domain'] : ''); ?>">
+                                    <span class="input-group-append">
+                                        <button class="faq-plugin-btn faq-plugin-btn-primary" type="button" onclick="saveBottomSettingsPublicDomain()"><i class="fa fa-save"></i> Save</button>
+                                    </span>
+                                </div>
+                            </div>
+                            <div class="col-md-6" style="margin-bottom: 8px;">
+                                <label for="settings_cdn_base_url" class="faq-plugin-label">CDN base URL</label>
+                                <div class="input-group">
+                                    <input type="text" id="settings_cdn_base_url" class="faq-plugin-input" placeholder="<?php echo htmlspecialchars(FAQ_OWNER_CDN_URL); ?>" value="<?php echo htmlspecialchars($cdn_base_url); ?>">
+                                    <span class="input-group-append">
+                                        <button class="faq-plugin-btn faq-plugin-btn-primary" type="button" onclick="saveBottomSettingsCdn()"><i class="fa fa-save"></i> Save</button>
+                                    </span>
+                                </div>
+                            </div>
+                        </div>
+                        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom: 8px;">
+                            <button type="button" class="faq-plugin-btn faq-plugin-btn-secondary faq-plugin-btn-sm" onclick="resetDesignSettings()"><i class="fa fa-undo"></i> Reset all settings</button>
+                            <button type="button" class="faq-plugin-btn faq-plugin-btn-secondary faq-plugin-btn-sm" onclick="runDesignConsistencyCheck()"><i class="fa fa-check-square-o"></i> Run design check</button>
+                        </div>
+                        <?php if (isset($faq_migration_status) && is_array($faq_migration_status)): ?>
+                        <div class="alert alert-info faq-migration-status-box" style="margin: 8px 0;">
+                            <i class="fa fa-database"></i> <strong>Auto migration:</strong> <?php echo !empty($faq_migration_status['updated']) ? 'applied' : 'checked'; ?>
+                            <ul style="margin: 6px 0 0 18px; padding: 0;">
+                                <?php if (!empty($faq_migration_status['messages'])): ?>
+                                    <?php foreach ($faq_migration_status['messages'] as $migration_msg): ?>
+                                        <li><?php echo htmlspecialchars($migration_msg); ?></li>
+                                    <?php endforeach; ?>
+                                <?php else: ?>
+                                    <li>No schema changes were needed.</li>
+                                <?php endif; ?>
+                            </ul>
+                        </div>
+                        <?php endif; ?>
+                        <div id="design_consistency_results" style="display:none; margin-bottom: 0;"></div>
                     </div>
                 </div>
             </div>
@@ -4660,6 +5339,120 @@ $design_config = array(
                 </div>
 
                 <div id="priority-questions-list"></div>
+            </div>
+        </div>
+
+        <div id="tab-help" class="tab-pane fade" data-faq-tab="help">
+            <div class="faq-plugin-tab-content">
+                <div class="faq-plugin-info-alert faq-tab-info-alert">
+                    <i class="fa fa-info-circle"></i> <strong>Help</strong> - Click any section below to view detailed notes.
+                </div>
+                <div style="padding: 14px;">
+                    <div class="faq-help-topic-tabs" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom: 12px;">
+                        <button type="button" class="faq-plugin-btn faq-plugin-btn-secondary faq-plugin-btn-sm faq-help-topic-btn active" data-topic="help_design" onclick="showHelpTopic('help_design')">Design</button>
+                        <button type="button" class="faq-plugin-btn faq-plugin-btn-secondary faq-plugin-btn-sm faq-help-topic-btn" data-topic="help_custom" onclick="showHelpTopic('help_custom')">Custom Settings</button>
+                        <button type="button" class="faq-plugin-btn faq-plugin-btn-secondary faq-plugin-btn-sm faq-help-topic-btn" data-topic="help_questions" onclick="showHelpTopic('help_questions')">Questions</button>
+                        <button type="button" class="faq-plugin-btn faq-plugin-btn-secondary faq-plugin-btn-sm faq-help-topic-btn" data-topic="help_groups" onclick="showHelpTopic('help_groups')">Groups</button>
+                        <button type="button" class="faq-plugin-btn faq-plugin-btn-secondary faq-plugin-btn-sm faq-help-topic-btn" data-topic="help_assignment" onclick="showHelpTopic('help_assignment')">Page Assignment</button>
+                        <button type="button" class="faq-plugin-btn faq-plugin-btn-secondary faq-plugin-btn-sm faq-help-topic-btn" data-topic="help_bulk" onclick="showHelpTopic('help_bulk')">Bulk Operations</button>
+                        <button type="button" class="faq-plugin-btn faq-plugin-btn-secondary faq-plugin-btn-sm faq-help-topic-btn" data-topic="help_priority" onclick="showHelpTopic('help_priority')">Set Priority</button>
+                        <button type="button" class="faq-plugin-btn faq-plugin-btn-secondary faq-plugin-btn-sm faq-help-topic-btn" data-topic="help_features" onclick="showHelpTopic('help_features')">New Features</button>
+                    </div>
+
+                    <div id="help_design" class="faq-help-topic-panel" style="background:#fff; border:1px solid #e5e9f0; border-radius:10px; padding:14px;">
+                        <h4 style="margin:0 0 10px 0; font-size:16px; color:#1f2937;"><i class="fa fa-paint-brush"></i> Design Tab Guide</h4>
+                        <ul style="margin:0; padding-left:18px; color:#475569; font-size:13px; line-height:1.7;">
+                            <li><strong>Custom Layout:</strong> Best when you want full control over every visual element.</li>
+                            <li><strong>Templates:</strong> Best when you want a polished design quickly with minimal effort.</li>
+                            <li><strong>Text Style:</strong> 
+                                Template Default uses template font. Match Website Font uses your site typography. Use Custom Font uses your selected font from custom settings.
+                            </li>
+                            <li><strong>Template Rules:</strong> 
+                                Locked mode protects template structure; Open mode lets you keep flexible overrides.
+                            </li>
+                        </ul>
+                    </div>
+
+                    <div id="help_custom" class="faq-help-topic-panel" style="display:none; background:#fff; border:1px solid #e5e9f0; border-radius:10px; padding:14px;">
+                        <h4 style="margin:0 0 10px 0; font-size:16px; color:#1f2937;"><i class="fa fa-sliders"></i> Custom Settings Details</h4>
+                        <ul style="margin:0; padding-left:18px; color:#475569; font-size:13px; line-height:1.7;">
+                            <li><strong>Layout & Width:</strong> Controls structure (accordion, grid, video, tabs) and FAQ container width.</li>
+                            <li><strong>Title Settings:</strong> Controls title background, title size, title alignment, and title color.</li>
+                            <li><strong>All Questions:</strong> Controls normal card background, question font size, and default block style.</li>
+                            <li><strong>Active Question / Active Answer:</strong> Controls open-state colors and answer text readability.</li>
+                            <li><strong>Grid/Card Options:</strong> Use for card-style layouts only (columns, radius, padding, icon).</li>
+                        </ul>
+                    </div>
+
+                    <div id="help_questions" class="faq-help-topic-panel" style="display:none; background:#fff; border:1px solid #e5e9f0; border-radius:10px; padding:14px;">
+                        <h4 style="margin:0 0 10px 0; font-size:16px; color:#1f2937;"><i class="fa fa-question-circle"></i> Manage Questions</h4>
+                        <ul style="margin:0; padding-left:18px; color:#475569; font-size:13px; line-height:1.7;">
+                            <li><strong>Add/Edit Question:</strong> Question + Answer are required. Video URL is optional and used by video layouts.</li>
+                            <li><strong>Assign to Groups:</strong> A question can belong to multiple groups. If no group is selected, it goes to Unassigned.</li>
+                            <li><strong>Search/Filter:</strong> Use search and group filter to quickly find records before bulk actions.</li>
+                            <li><strong>Row actions:</strong> Edit updates question content and group links. Delete removes the question.</li>
+                        </ul>
+                    </div>
+
+                    <div id="help_groups" class="faq-help-topic-panel" style="display:none; background:#fff; border:1px solid #e5e9f0; border-radius:10px; padding:14px;">
+                        <h4 style="margin:0 0 10px 0; font-size:16px; color:#1f2937;"><i class="fa fa-stack-overflow"></i> Manage Groups</h4>
+                        <ul style="margin:0; padding-left:18px; color:#475569; font-size:13px; line-height:1.7;">
+                            <li><strong>Create Groups:</strong> Use clear group names (for example: Pricing, Support, Shipping).</li>
+                            <li><strong>System Groups:</strong> Global and Unassigned are protected and cannot be deleted.</li>
+                            <li><strong>Details column:</strong> Shows question count and where a group is assigned.</li>
+                            <li><strong>Search:</strong> Filter by group name/slug for fast maintenance.</li>
+                        </ul>
+                    </div>
+
+                    <div id="help_assignment" class="faq-help-topic-panel" style="display:none; background:#fff; border:1px solid #e5e9f0; border-radius:10px; padding:14px;">
+                        <h4 style="margin:0 0 10px 0; font-size:16px; color:#1f2937;"><i class="fa fa-link"></i> Page Assignment & Page Design Modal</h4>
+                        <ul style="margin:0; padding-left:18px; color:#475569; font-size:13px; line-height:1.7;">
+                            <li><strong>Override design for this page:</strong> Enables per-page style control without touching global design.</li>
+                            <li><strong>Copy design from / Paste overrides:</strong> Fast way to reuse design between pages.</li>
+                            <li><strong>Preview Source badge:</strong> Shows current preview source so you avoid editing the wrong scope.</li>
+                            <li><strong>Clear overrides:</strong> Safely return that page to global design behavior.</li>
+                            <li><strong>Merge Groups Together:</strong> Combines selected groups into one FAQ block on frontend.</li>
+                        </ul>
+                    </div>
+
+                    <div id="help_bulk" class="faq-help-topic-panel" style="display:none; background:#fff; border:1px solid #e5e9f0; border-radius:10px; padding:14px;">
+                        <h4 style="margin:0 0 10px 0; font-size:16px; color:#1f2937;"><i class="fa fa-tasks"></i> Bulk Operations (Important)</h4>
+                        <ul style="margin:0; padding-left:18px; color:#475569; font-size:13px; line-height:1.7;">
+                            <li><strong>Bulk delete questions:</strong> In Manage Questions, select multiple rows using checkboxes, then run delete once.</li>
+                            <li><strong>Bulk assign questions:</strong> Select questions, choose target group, then assign all selected at once.</li>
+                            <li><strong>Bulk delete groups:</strong> Select non-system groups only. System groups are skipped automatically.</li>
+                            <li><strong>Safe workflow:</strong> Filter first -> select exact rows -> apply bulk action -> verify table refresh message.</li>
+                            <li><strong>Pagination note:</strong> Bulk selection applies to currently selected rows; check page/filter before executing.</li>
+                        </ul>
+                    </div>
+
+                    <div id="help_priority" class="faq-help-topic-panel" style="display:none; background:#fff; border:1px solid #e5e9f0; border-radius:10px; padding:14px;">
+                        <h4 style="margin:0 0 10px 0; font-size:16px; color:#1f2937;"><i class="fa fa-sort"></i> Set Priority</h4>
+                        <ul style="margin:0; padding-left:18px; color:#475569; font-size:13px; line-height:1.7;">
+                            <li><strong>Group-specific order:</strong> Priority is stored per group, not globally.</li>
+                            <li><strong>Drag and drop:</strong> Move items to reorder. Save updates the frontend display order for that group.</li>
+                            <li><strong>Tip:</strong> Recheck priority after adding/importing many new questions.</li>
+                        </ul>
+                    </div>
+
+                    <div id="help_features" class="faq-help-topic-panel" style="display:none; background:#fff; border:1px solid #e5e9f0; border-radius:10px; padding:14px;">
+                        <h4 style="margin:0 0 10px 0; font-size:16px; color:#1f2937;"><i class="fa fa-star"></i> New Features Explained</h4>
+                        <ul style="margin:0; padding-left:18px; color:#475569; font-size:13px; line-height:1.7;">
+                            <li><strong>Template Rules (Locked/Open):</strong> 
+                                Use Locked for consistency when clients should not break the template layout. Use Open when advanced overrides are required.
+                            </li>
+                            <li><strong>Reset template colors / Reset text style:</strong> 
+                                Quick resets that avoid full reset and keep other settings untouched.
+                            </li>
+                            <li><strong>Settings panel (bottom):</strong> 
+                                Includes CDN, public domain, full reset, migration status, and design consistency check in one place.
+                            </li>
+                            <li><strong>Design check:</strong> 
+                                Useful for admin QA. Optional for clients; keep hidden in Settings to reduce clutter.
+                            </li>
+                        </ul>
+                    </div>
+                </div>
             </div>
         </div>
     </div>
@@ -4936,9 +5729,9 @@ $design_config = array(
 
                     <div class="form-group" style="margin-bottom: 16px;">
                         <div style="background: #f8fafc; border: 2px solid #e5e9f0; border-radius: 8px; padding: 12px; margin-bottom: 8px;">
-                            <div class="form-check" style="margin-bottom: 0;">
-                                <input class="form-check-input" type="checkbox" id="assignment_merge_groups" name="merge_groups" value="1" onchange="toggleMergeGroupsUI()" style="cursor: pointer; width: 16px; height: 16px;">
-                                <label class="form-check-label" for="assignment_merge_groups" style="cursor: pointer; margin-left: 10px; font-weight: 600; font-size: 13px;">
+                            <div class="form-check faq-assignment-inline-check" style="margin-bottom: 0;">
+                                <input class="form-check-input" type="checkbox" id="assignment_merge_groups" name="merge_groups" value="1" onchange="toggleMergeGroupsUI()" style="cursor: pointer; width: 16px; height: 16px; margin: 0;">
+                                <label class="form-check-label" for="assignment_merge_groups" style="cursor: pointer; margin: 0; font-weight: 600; font-size: 13px;">
                                     Merge Groups Together
                                 </label>
                             </div>
@@ -4979,9 +5772,9 @@ $design_config = array(
 
                     <div class="form-group" style="margin-bottom: 16px;">
                         <div style="background: #f8fafc; border: 2px solid #e5e9f0; border-radius: 8px; padding: 12px; margin-bottom: 8px;">
-                            <div class="form-check" style="margin-bottom: 0;">
-                                <input class="form-check-input" type="checkbox" id="assignment_show_title" name="show_title" value="1" checked style="cursor: pointer; width: 16px; height: 16px;">
-                                <label class="form-check-label" for="assignment_show_title" style="cursor: pointer; margin-left: 10px; font-weight: 600; font-size: 13px;">
+                            <div class="form-check faq-assignment-inline-check" style="margin-bottom: 0;">
+                                <input class="form-check-input" type="checkbox" id="assignment_show_title" name="show_title" value="1" checked style="cursor: pointer; width: 16px; height: 16px; margin: 0;">
+                                <label class="form-check-label" for="assignment_show_title" style="cursor: pointer; margin: 0; font-weight: 600; font-size: 13px;">
                                     Show Title
                                 </label>
                             </div>
@@ -5086,186 +5879,307 @@ $design_config = array(
 
 <!-- Page Design Override Modal - All design options (custom + premade) -->
 <div class="modal fade faq-plugin-modal" id="pageDesignModal" tabindex="-1" role="dialog" aria-labelledby="pageDesignModalLabel" data-backdrop="static" data-keyboard="false">
-    <div class="faq-plugin-modal-dialog" role="document" style="max-width: 900px;">
+    <div class="faq-plugin-modal-dialog faq-page-design-modal-dialog" role="document" style="max-width: 1400px;">
         <div class="faq-plugin-modal-content">
             <div class="faq-plugin-modal-header">
                 <h5 class="faq-plugin-modal-title" id="pageDesignModalLabel"><i class="fa fa-paint-brush"></i> Design for this page</h5>
                 <button type="button" class="faq-plugin-modal-close" onclick="closePageDesignModal()" aria-label="Close"><span aria-hidden="true">&times;</span></button>
             </div>
-            <div class="faq-plugin-modal-body" style="max-height: 70vh; overflow-y: auto;">
-                <p class="text-muted" style="margin-bottom: 16px;" id="pageDesignModalPageName"></p>
-                <div class="form-check" style="margin-bottom: 20px;">
-                    <input class="form-check-input" type="checkbox" id="page_design_override_check" onchange="togglePageDesignForm(this.checked)">
-                    <label class="form-check-label" for="page_design_override_check"><strong>Override design for this page</strong></label>
-                </div>
-                <div id="page_design_form_wrap" style="display: none;">
-                    <h6 style="margin: 16px 0 10px 0; color: #475569; font-size: 13px;">Template &amp; layout</h6>
-                    <div class="row">
-                        <div class="col-md-4"><label class="faq-plugin-label">Template</label>
-                            <select class="faq-plugin-select" id="page_design_design_preset" style="width: 100%;" onchange="handlePageDesignPresetChange(this.value)">
-                                <option value="custom">Custom</option>
-                                <?php foreach ($design_config as $dk => $dinfo): ?>
-                                <option value="<?php echo htmlspecialchars($dk); ?>"><?php echo htmlspecialchars($dinfo['name']); ?></option>
-                                <?php endforeach; ?>
-                            </select>
-                        </div>
-                        <div class="col-md-4 page_design_custom_only"><label class="faq-plugin-label">Layout</label>
-                            <select class="faq-plugin-select" id="page_design_layout_type" style="width: 100%;" onchange="togglePageDesignLayoutSections(this.value)">
-                                <?php
-                                $page_design_layouts = array(
-                                    'accordion' => 'Accordion',
-                                    'search-first' => 'Search-First (Help Center)',
-                                    'tabbed' => 'Tabbed Navigation',
-                                    'single-column' => 'Single Column',
-                                    'grid-card' => 'Grid/Card Layout',
-                                    'sidebar' => 'Sidebar Navigation',
-                                    'persona-based' => 'Persona-Based',
-                                    'conversational' => 'Conversational (Chatbot)',
-                                    'video-multimedia' => 'Video/Multimedia',
-                                    'step-by-step' => 'Step-by-Step/Flowchart'
-                                );
-                                foreach ($page_design_layouts as $plk => $pln): ?>
-                                <option value="<?php echo htmlspecialchars($plk); ?>"><?php echo htmlspecialchars($pln); ?></option>
-                                <?php endforeach; ?>
-                            </select>
-                        </div>
-                        <div class="col-md-4"><label class="faq-plugin-label">Title alignment</label>
-                            <select class="faq-plugin-select" id="page_design_title_alignment" style="width: 100%;">
-                                <option value="left">Left</option>
-                                <option value="center">Center</option>
-                                <option value="right">Right</option>
-                            </select>
+            <div class="faq-plugin-modal-body faq-page-design-modal-body" style="max-height: 80vh; overflow-y: auto;">
+                <div class="faq-page-design-top-row">
+                    <div class="form-check faq-page-design-override-check">
+                        <input class="form-check-input" type="checkbox" id="page_design_override_check" onchange="togglePageDesignForm(this.checked)">
+                        <label class="form-check-label" for="page_design_override_check"><strong>Override design for this page</strong></label>
+                    </div>
+                    <div class="faq-page-design-top-meta" id="page_design_top_meta">
+                        <p class="faq-page-design-page-name text-muted" id="pageDesignModalPageName"></p>
+                        <div class="faq-design-toggle-inline faq-page-design-switch">
+                            <span class="faq-toggle-indicator"><i class="fa fa-exchange"></i> Switch:</span>
+                            <span id="page_design_toggle_label_custom" class="faq-toggle-opt">Custom Layout</span>
+                            <label class="design-mode-toggle design-mode-toggle-compact">
+                                <input type="checkbox" id="page_design_mode_toggle" onchange="togglePageDesignMode(this.checked)">
+                                <span class="design-mode-slider"></span>
+                                <span class="design-mode-knob"></span>
+                            </label>
+                            <span id="page_design_toggle_label_template" class="faq-toggle-opt faq-toggle-opt-alt">Templates</span>
                         </div>
                     </div>
-                    <div id="page_design_colors_section" class="page_design_custom_only">
-                    <h6 style="margin: 20px 0 10px 0; color: #475569; font-size: 13px;">Colors</h6>
-                    <div class="row">
-                        <div class="col-md-3" style="margin-bottom: 10px;">
-                            <label class="faq-plugin-label">Primary</label>
-                            <div style="display: flex; gap: 6px; align-items: center;">
-                                <input type="color" id="page_design_primary_color" value="#1e3a8a" onchange="var t=document.getElementById('page_design_primary_color_text');if(t)t.value=this.value;" style="width: 44px; height: 34px; border: 1px solid #ddd; border-radius: 6px; cursor: pointer;">
-                                <input type="text" class="faq-plugin-input" id="page_design_primary_color_text" placeholder="#1e3a8a" value="#1e3a8a" style="flex: 1; font-size: 12px;">
-                            </div>
+                </div>
+                <div id="page_design_form_wrap" style="display: none;" class="faq-page-design-form-with-preview">
+                <input type="hidden" id="page_design_design_preset" value="custom">
+                <div class="faq-page-design-settings-col">
+                <div id="page_design_settings_inner">
+                    <div class="accordion faq-page-design-custom-accordion" role="tablist" id="pageDesignCustomAccordion">
+                        <div class="setting_holder accordion-section page_design_custom_only">
+                            <h2 class="accordion-header" role="tab" tabindex="0">
+                                Layout &amp; Width
+                                <a class="expand_module"><i class="fa fa-chevron-down"></i></a>
+                            </h2>
+                            <ul class="inline_list accordion-content" role="tabpanel">
+                                <li>
+                                    <div class="row">
+                                        <div class="col-md-6"><label class="faq-plugin-label">How FAQ blocks appear</label>
+                                            <select class="faq-plugin-select" id="page_design_layout_type" style="width: 100%;" onchange="togglePageDesignLayoutSections(this.value); refreshPageDesignPreviewDebounced();">
+                                                <?php
+                                                $page_design_layouts = array(
+                                                    'accordion' => 'Accordion',
+                                                    'search-first' => 'Search-First (Help Center)',
+                                                    'tabbed' => 'Tabbed Navigation',
+                                                    'single-column' => 'Single Column',
+                                                    'grid-card' => 'Grid/Card Layout',
+                                                    'sidebar' => 'Sidebar Navigation',
+                                                    'persona-based' => 'Persona-Based',
+                                                    'conversational' => 'Conversational (Chatbot)',
+                                                    'video-multimedia' => 'Video/Multimedia',
+                                                    'step-by-step' => 'Step-by-Step/Flowchart'
+                                                );
+                                                foreach ($page_design_layouts as $plk => $pln): ?>
+                                                <option value="<?php echo htmlspecialchars($plk); ?>"><?php echo htmlspecialchars($pln); ?></option>
+                                                <?php endforeach; ?>
+                                            </select>
+                                        </div>
+                                        <div class="col-md-6"><label class="faq-plugin-label">FAQ area max width</label><select class="faq-plugin-select" id="page_design_container_width" style="width: 100%;" onchange="togglePageDesignContainerWidthCustom(this.value); refreshPageDesignPreviewDebounced();"><option value="100%">Full Width (100%)</option><option value="900">Narrow (900px)</option><option value="1100">Medium (1100px)</option><option value="1400">Wide (1400px)</option><option value="custom">Custom</option></select></div>
+                                    </div>
+                                    <div class="row">
+                                        <div class="col-md-6" id="page_design_container_width_custom_wrapper" style="margin-bottom: 10px; display: none;"><label class="faq-plugin-label">Custom width</label><input type="number" class="faq-plugin-input" id="page_design_container_width_custom" min="300" max="2000" placeholder="900" style="width: 100%;"></div>
+                                    </div>
+                                </li>
+                            </ul>
                         </div>
-                        <div class="col-md-6" style="margin-bottom: 10px;">
-                            <label class="faq-plugin-label">Background (RGBA)</label>
-                            <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
-                                <input type="color" id="page_design_background_color" value="#ffffff" onchange="pageDesignSyncBackgroundFromPicker();" style="width: 44px; height: 34px; border: 1px solid #ddd; border-radius: 6px; cursor: pointer;">
-                                <input type="text" class="faq-plugin-input" id="page_design_background_color_text" placeholder="rgba(255,255,255,1)" value="rgba(255,255,255,1)" onchange="pageDesignSetBackgroundFromValue(this.value)" style="flex: 1; min-width: 80px; font-size: 12px;">
-                                <div style="display: flex; align-items: center; gap: 4px;">
-                                    <label class="faq-plugin-label" style="margin: 0; font-size: 11px;">Alpha</label>
-                                    <input type="number" class="faq-plugin-input" id="page_design_background_alpha" min="0" max="100" value="100" onchange="pageDesignSyncBackgroundFromAlpha();">
+                        <div id="page_design_colors_section" class="setting_holder accordion-section page_design_custom_only">
+                            <h2 class="accordion-header" role="tab" tabindex="0">
+                                Title Settings
+                                <a class="expand_module"><i class="fa fa-chevron-down"></i></a>
+                            </h2>
+                            <ul class="inline_list accordion-content" role="tabpanel">
+                                <li>
+                                    <div class="row">
+                                        <div class="col-md-6" style="margin-bottom: 10px;">
+                                            <label class="faq-plugin-label">Background (RGBA)</label>
+                                            <input type="text" class="faq-spectrum-input faq-spectrum-alpha" id="page_design_background_color_text" data-setting="background_color" data-page-design="1" value="rgba(255,255,255,1)" placeholder="rgba(255,255,255,1)">
+                                            <input type="hidden" id="page_design_background_alpha" value="100">
+                                        </div>
+                                        <div class="col-md-6" style="margin-bottom: 10px;">
+                                            <label class="faq-plugin-label">Alignment</label>
+                                            <select class="faq-plugin-select" id="page_design_title_alignment" style="width: 100%;" onchange="refreshPageDesignPreviewDebounced();">
+                                                <option value="left">Left</option>
+                                                <option value="center">Center</option>
+                                                <option value="right">Right</option>
+                                            </select>
+                                        </div>
+                                    </div>
+                                    <div class="row">
+                                        <div class="col-md-3" style="margin-bottom: 10px;">
+                                            <label class="faq-plugin-label">Font size (px)</label>
+                                            <input type="number" class="faq-plugin-input" id="page_design_title_font_size" min="12" max="72" placeholder="32" style="width: 100%;">
+                                        </div>
+                                        <div class="col-md-3" style="margin-bottom: 10px;">
+                                            <label class="faq-plugin-label">Text color</label>
+                                            <input type="text" class="faq-spectrum-input" id="page_design_title_text_color_text" data-setting="title_text_color" data-page-design="1" value="#1f2937" placeholder="#1f2937" onchange="togglePageDesignDefaultTextColorVisibility();">
+                                        </div>
+                                    </div>
+                                </li>
+                            </ul>
+                        </div>
+                        <div class="setting_holder accordion-section page_design_custom_only">
+                            <h2 class="accordion-header" role="tab" tabindex="0">
+                                All Questions
+                                <a class="expand_module"><i class="fa fa-chevron-down"></i></a>
+                            </h2>
+                            <ul class="inline_list accordion-content" role="tabpanel">
+                                <li>
+                                    <div class="row">
+                                        <div class="col-md-3" style="margin-bottom: 10px;">
+                                            <label class="faq-plugin-label">Background</label>
+                                            <input type="text" class="faq-spectrum-input" id="page_design_card_background_color_text" data-setting="card_background_color" data-page-design="1" value="#ffffff" placeholder="#ffffff">
+                                        </div>
+                                        <div class="col-md-3" style="margin-bottom: 10px;">
+                                            <label class="faq-plugin-label">Font size (px)</label>
+                                            <input type="number" class="faq-plugin-input" id="page_design_question_font_size" min="12" max="36" placeholder="18" style="width: 100%;">
+                                        </div>
+                                        <div class="col-md-3" style="margin-bottom: 10px;">
+                                            <label class="faq-plugin-label">Text color</label>
+                                            <input type="text" class="faq-spectrum-input" id="page_design_question_text_color_text" data-setting="question_text_color" data-page-design="1" value="#1f2937" placeholder="#1f2937" onchange="togglePageDesignDefaultTextColorVisibility();">
+                                        </div>
+                                        <div class="col-md-3" style="margin-bottom: 10px;">
+                                            <label class="faq-plugin-label">Block style</label>
+                                            <select class="faq-plugin-select" id="page_design_card_style" style="width: 100%;">
+                                                <option value="minimal">Minimal</option>
+                                                <option value="shadow">Shadow</option>
+                                                <option value="elevated">Elevated</option>
+                                                <option value="bordered">Bordered</option>
+                                                <option value="simple">Simple</option>
+                                                <option value="flat">Flat</option>
+                                            </select>
+                                        </div>
+                                    </div>
+                                    <div class="row">
+                                        <div class="col-md-3" id="page_design_default_text_color_row" style="margin-bottom: 10px;">
+                                            <label class="faq-plugin-label">Default text color</label>
+                                            <input type="text" class="faq-spectrum-input" id="page_design_text_color_text" data-setting="text_color" data-page-design="1" value="#1f2937" placeholder="#1f2937" onchange="togglePageDesignDefaultTextColorVisibility();">
+                                            <small class="text-muted" style="display: block; margin-top: 2px; font-size: 11px;">Fallback when title/question/answer colors are not set</small>
+                                        </div>
+                                    </div>
+                                </li>
+                            </ul>
+                        </div>
+                        <div class="setting_holder accordion-section page_design_custom_only">
+                            <h2 class="accordion-header" role="tab" tabindex="0">
+                                Active Question
+                                <a class="expand_module"><i class="fa fa-chevron-down"></i></a>
+                            </h2>
+                            <ul class="inline_list accordion-content" role="tabpanel">
+                                <li>
+                                    <div class="row">
+                                        <div class="col-md-4" style="margin-bottom: 10px;">
+                                            <label class="faq-plugin-label">Background color</label>
+                                            <input type="text" class="faq-spectrum-input" id="page_design_primary_color_text" data-setting="primary_color" data-page-design="1" value="#1e3a8a" placeholder="#1e3a8a">
+                                        </div>
+                                    </div>
+                                </li>
+                            </ul>
+                        </div>
+                        <div class="setting_holder accordion-section page_design_custom_only">
+                            <h2 class="accordion-header" role="tab" tabindex="0">
+                                Active Answer
+                                <a class="expand_module"><i class="fa fa-chevron-down"></i></a>
+                            </h2>
+                            <ul class="inline_list accordion-content" role="tabpanel">
+                                <li>
+                                    <div class="row">
+                                        <div class="col-md-3" style="margin-bottom: 10px;"><label class="faq-plugin-label">Font size (px)</label><input type="number" class="faq-plugin-input" id="page_design_answer_font_size" min="12" max="24" placeholder="16" style="width: 100%;"></div>
+                                        <div class="col-md-3" style="margin-bottom: 10px;">
+                                            <label class="faq-plugin-label">Text color</label>
+                                            <input type="text" class="faq-spectrum-input" id="page_design_answer_text_color_text" data-setting="answer_text_color" data-page-design="1" value="#1f2937" placeholder="#1f2937" onchange="togglePageDesignDefaultTextColorVisibility();">
+                                        </div>
+                                    </div>
+                                </li>
+                            </ul>
+                        </div>
+                        <div class="setting_holder accordion-section page_design_custom_only">
+                            <h2 class="accordion-header" role="tab" tabindex="0">
+                                Font (all text)
+                                <a class="expand_module"><i class="fa fa-chevron-down"></i></a>
+                            </h2>
+                            <ul class="inline_list accordion-content" role="tabpanel">
+                                <li>
+                                    <div class="row">
+                                        <div class="col-md-6" style="margin-bottom: 10px;">
+                                            <label class="faq-plugin-label">FAQ text font</label>
+                                            <select class="faq-plugin-select" id="page_design_font_family" style="width: 100%;" onchange="refreshPageDesignPreviewDebounced();">
+                                                <option value="system">System Default</option>
+                                                <option value="arial">Arial</option>
+                                                <option value="helvetica">Helvetica</option>
+                                                <option value="georgia">Georgia</option>
+                                                <option value="times">Times New Roman</option>
+                                                <option value="courier">Courier New</option>
+                                                <option value="verdana">Verdana</option>
+                                                <option value="roboto">Roboto</option>
+                                                <option value="open-sans">Open Sans</option>
+                                                <option value="lato">Lato</option>
+                                                <option value="montserrat">Montserrat</option>
+                                                <option value="poppins">Poppins</option>
+                                                <option value="inter">Inter</option>
+                                            </select>
+                                        </div>
+                                    </div>
+                                </li>
+                            </ul>
+                        </div>
+                        <div id="page_design_card_options" class="setting_holder accordion-section page_design_custom_only" style="display: block;">
+                            <h2 class="accordion-header" role="tab" tabindex="0">
+                                Card & Layout Options
+                                <a class="expand_module"><i class="fa fa-chevron-down"></i></a>
+                            </h2>
+                            <ul class="inline_list accordion-content" role="tabpanel">
+                                <li>
+                                    <div class="row">
+                                        <div class="col-md-3" id="page_design_grid_columns_wrap" style="margin-bottom: 10px;"><label class="faq-plugin-label">Grid columns</label><select class="faq-plugin-select" id="page_design_grid_columns" style="width: 100%;"><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></div>
+                                        <div class="col-md-3" style="margin-bottom: 10px;"><label class="faq-plugin-label">Card corner radius (px)</label><input type="number" class="faq-plugin-input" id="page_design_card_radius" min="0" max="50" placeholder="12" style="width: 100%;"></div>
+                                        <div class="col-md-3" style="margin-bottom: 10px;"><label class="faq-plugin-label">Card padding</label><input type="number" class="faq-plugin-input" id="page_design_card_padding" min="8" max="48" placeholder="24" style="width: 100%;"></div>
+                                    </div>
+                                    <div class="row" id="page_design_card_icon_wrap">
+                                        <div class="col-md-6" style="margin-bottom: 10px;"><label class="faq-plugin-label">Card icon URL</label><input type="text" class="faq-plugin-input" id="page_design_card_icon_url" placeholder="https://..." style="width: 100%;"></div>
+                                        <div class="col-md-3" style="margin-bottom: 10px;"><label class="faq-plugin-label">Icon shape</label><select class="faq-plugin-select" id="page_design_card_icon_shape" style="width: 100%;"><option value="circle">Circle</option><option value="original">Original</option></select></div>
+                                    </div>
+                                </li>
+                            </ul>
+                        </div>
+                    </div>
+                </div>
+                </div>
+                <!-- Preview column: same as Design tab (live iframe for custom, premade cards for templates) -->
+                <div class="faq-page-design-preview-col">
+                    <div id="page_design_preview_custom" class="faq-page-design-live-preview page_design_preview_mode">
+                        <h4 class="faq-live-preview-title"><i class="fa fa-eye"></i> Live Preview <span id="page_design_preview_source_badge" class="faq-plugin-badge faq-plugin-badge-info">Global</span></h4>
+                        <div id="page_design_live_preview_content" class="faq-live-preview-content">
+                            <p class="faq-live-preview-placeholder"><i class="fa fa-spinner fa-spin"></i> Loading preview…</p>
+                        </div>
+                    </div>
+                    <div id="page_design_preview_premade" class="faq-page-design-premade-preview page_design_preview_mode" style="display: none;">
+                        <h4 class="faq-live-preview-title faq-page-design-premade-title-row">
+                            <span class="faq-page-design-premade-title-left">
+                                <span><i class="fa fa-picture-o"></i> Pre-Made Templates</span>
+                                <span id="page_design_preview_source_badge_premade" class="faq-plugin-badge faq-plugin-badge-info">Global</span>
+                            </span>
+                            <span class="faq-page-design-premade-title-right faq-page-design-copy-tools">
+                                <label for="page_design_copy_source" class="faq-template-typography-label" style="margin:0;">Copy design from</label>
+                                <select id="page_design_copy_source" class="faq-plugin-select faq-template-typography-select faq-page-design-copy-source">
+                                    <option value="">Select page…</option>
+                                </select>
+                                <button type="button" class="faq-plugin-btn faq-plugin-btn-secondary faq-plugin-btn-sm" onclick="copyPageDesignFromSelected()"><i class="fa fa-copy"></i> Copy</button>
+                                <button type="button" class="faq-plugin-btn faq-plugin-btn-secondary faq-plugin-btn-sm" onclick="pastePageDesignOverrides()"><i class="fa fa-clipboard"></i> Paste overrides</button>
+                            </span>
+                        </h4>
+                        <div class="faq-page-design-premade-inline-tip"><i class="fa fa-info-circle"></i> Click template to select. Use <strong>color circle</strong> to change background, <strong>reset</strong> <i class="fa fa-undo"></i> to restore.</div>
+                        <div class="faq-page-design-premade-controls">
+                            <label for="page_design_premade_font_mode" class="faq-template-typography-label">Text Style</label>
+                            <select class="faq-plugin-select faq-template-typography-select" id="page_design_premade_font_mode" onchange="refreshPageDesignPreviewDebounced();" style="width: 190px;">
+                                <option value="template_default">Template Default</option>
+                                <option value="website_font">Match Website Font</option>
+                                <option value="custom_font">Use Custom Font</option>
+                            </select>
+                            <label for="page_design_template_lock_mode" class="faq-template-typography-label">Template Rules</label>
+                            <select class="faq-plugin-select faq-template-typography-select" id="page_design_template_lock_mode" onchange="refreshPageDesignPreviewDebounced();" style="width: 240px;">
+                                <option value="strict">Locked (Background + Text Style only)</option>
+                                <option value="flexible">Open (Allow current overrides)</option>
+                            </select>
+                            <button type="button" class="faq-plugin-btn faq-plugin-btn-secondary faq-plugin-btn-sm" onclick="resetPageTemplateColorsLocal()"><i class="fa fa-tint"></i> Reset template colors</button>
+                            <button type="button" class="faq-plugin-btn faq-plugin-btn-secondary faq-plugin-btn-sm" onclick="resetPageTypographyLocal()"><i class="fa fa-font"></i> Reset text style</button>
+                        </div>
+                        <div class="faq-templates-grid faq-page-design-templates-grid">
+                            <?php foreach ($design_config as $pdk => $pdinfo):
+                                $pdef_bg = isset($pdinfo['default_bg']) ? $pdinfo['default_bg'] : '#ffffff';
+                                if ($pdef_bg !== '' && substr($pdef_bg, 0, 1) !== '#') $pdef_bg = '#' . $pdef_bg;
+                            ?>
+                            <div class="faq-template-card-wrap">
+                                <div class="faq-plugin-card faq-design-card-compact faq-template-card faq-page-design-template-card" data-design-preset="<?php echo htmlspecialchars($pdk); ?>">
+                                    <div class="faq-design-preview">
+                                        <div class="faq-design-preview-image">
+                                            <img src="<?php echo htmlspecialchars($pdinfo['preview_image_small']); ?>" alt="<?php echo htmlspecialchars($pdinfo['name']); ?> Preview" class="faq-preview-thumbnail" data-preview-fallback="<?php echo htmlspecialchars(isset($pdinfo['preview_image']) ? $pdinfo['preview_image'] : ''); ?>" onerror="var f=this.getAttribute('data-preview-fallback'); if(f){ this.onerror=null; this.src=f; } else { this.src='data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNDAwIiBoZWlnaHQ9IjMwMCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48cmVjdCB3aWR0aD0iNDAwIiBoZWlnaHQ9IjMwMCIgZmlsbD0iI2Y1ZjdmYSIvPjx0ZXh0IHg9IjUwJSIgeT0iNTAlIiBmb250LWZhbWlseT0iQXJpYWwiIGZvbnQtc2l6ZT0iMTgiIGZpbGw9IiM2NDc0OGIiIHRleHQtYW5jaG9yPSJtaWRkbGUiIGR5PSIuM2VtIj5QcmV2aWV3PC90ZXh0Pjwvc3ZnPg=='; }">
+                                        </div>
+                                        <div class="faq-design-preview-overlay" style="pointer-events:none;"><i class="fa fa-check"></i> Select</div>
+                                    </div>
+                                    <div class="faq-design-info">
+                                        <div class="faq-template-card-header">
+                                            <div class="faq-template-card-title-line" title="<?php echo htmlspecialchars($pdinfo['name'] . ' — ' . $pdinfo['description']); ?>">
+                                                <span class="faq-template-card-title"><?php echo htmlspecialchars($pdinfo['name']); ?></span>
+                                                <span class="faq-template-card-subtitle"><?php echo htmlspecialchars($pdinfo['description']); ?></span>
+                                            </div>
+                                            <?php if (in_array($pdk, ['minimal', 'split', 'colorful', 'modern', 'simple', 'card', 'classic'])): ?>
+                                            <div class="faq-template-color-row">
+                                                <input type="text" class="faq-template-bg-spectrum page-design-template-bg" id="page_design_template_bg_<?php echo htmlspecialchars($pdk); ?>_spectrum" value="<?php echo htmlspecialchars($pdef_bg); ?>" data-template-key="<?php echo htmlspecialchars($pdk); ?>" style="position:absolute;width:0;height:0;opacity:0;pointer-events:none;">
+                                                <span class="faq-template-bg-reset page_design_template_bg_clear" data-template="<?php echo htmlspecialchars($pdk); ?>" title="Reset to original color"><i class="fa fa-undo"></i></span>
+                                            </div>
+                                            <?php endif; ?>
+                                        </div>
+                                    </div>
                                 </div>
                             </div>
-                        </div>
-                        <div class="col-md-3" style="margin-bottom: 10px;">
-                            <label class="faq-plugin-label">Card background</label>
-                            <div style="display: flex; gap: 6px; align-items: center;">
-                                <input type="color" id="page_design_card_background_color" value="#ffffff" onchange="var t=document.getElementById('page_design_card_background_color_text');if(t)t.value=this.value;" style="width: 44px; height: 34px; border: 1px solid #ddd; border-radius: 6px; cursor: pointer;">
-                                <input type="text" class="faq-plugin-input" id="page_design_card_background_color_text" placeholder="#ffffff" value="#ffffff" style="flex: 1; font-size: 12px;">
-                            </div>
+                            <?php endforeach; ?>
                         </div>
                     </div>
-                    <div class="row">
-                        <div class="col-md-3" id="page_design_default_text_color_row" style="margin-bottom: 10px;">
-                            <label class="faq-plugin-label">Default text color</label>
-                            <div style="display: flex; gap: 6px; align-items: center;">
-                                <input type="color" id="page_design_text_color" value="#1f2937" onchange="var t=document.getElementById('page_design_text_color_text');if(t)t.value=this.value;togglePageDesignDefaultTextColorVisibility();" style="width: 44px; height: 34px; border: 1px solid #ddd; border-radius: 6px; cursor: pointer;">
-                                <input type="text" class="faq-plugin-input" id="page_design_text_color_text" placeholder="#1f2937" value="#1f2937" onchange="togglePageDesignDefaultTextColorVisibility();" style="flex: 1; font-size: 12px;">
-                            </div>
-                            <small class="text-muted" style="display: block; margin-top: 2px; font-size: 11px;">Fallback when title/question/answer colors are not set</small>
-                        </div>
-                        <div class="col-md-3" style="margin-bottom: 10px;">
-                            <label class="faq-plugin-label">Title color</label>
-                            <div style="display: flex; gap: 6px; align-items: center;">
-                                <input type="color" id="page_design_title_text_color" value="#1f2937" onchange="var t=document.getElementById('page_design_title_text_color_text');if(t)t.value=this.value;togglePageDesignDefaultTextColorVisibility();" style="width: 44px; height: 34px; border: 1px solid #ddd; border-radius: 6px; cursor: pointer;">
-                                <input type="text" class="faq-plugin-input" id="page_design_title_text_color_text" placeholder="#1f2937" value="#1f2937" onchange="togglePageDesignDefaultTextColorVisibility();" style="flex: 1; font-size: 12px;">
-                            </div>
-                        </div>
-                        <div class="col-md-3" style="margin-bottom: 10px;">
-                            <label class="faq-plugin-label">Question color</label>
-                            <div style="display: flex; gap: 6px; align-items: center;">
-                                <input type="color" id="page_design_question_text_color" value="#1f2937" onchange="var t=document.getElementById('page_design_question_text_color_text');if(t)t.value=this.value;togglePageDesignDefaultTextColorVisibility();" style="width: 44px; height: 34px; border: 1px solid #ddd; border-radius: 6px; cursor: pointer;">
-                                <input type="text" class="faq-plugin-input" id="page_design_question_text_color_text" placeholder="#1f2937" value="#1f2937" onchange="togglePageDesignDefaultTextColorVisibility();" style="flex: 1; font-size: 12px;">
-                            </div>
-                        </div>
-                        <div class="col-md-3" style="margin-bottom: 10px;">
-                            <label class="faq-plugin-label">Answer color</label>
-                            <div style="display: flex; gap: 6px; align-items: center;">
-                                <input type="color" id="page_design_answer_text_color" value="#1f2937" onchange="var t=document.getElementById('page_design_answer_text_color_text');if(t)t.value=this.value;togglePageDesignDefaultTextColorVisibility();" style="width: 44px; height: 34px; border: 1px solid #ddd; border-radius: 6px; cursor: pointer;">
-                                <input type="text" class="faq-plugin-input" id="page_design_answer_text_color_text" placeholder="#1f2937" value="#1f2937" onchange="togglePageDesignDefaultTextColorVisibility();" style="flex: 1; font-size: 12px;">
-                            </div>
-                        </div>
-                    </div>
-                    </div>
-                    <div class="page_design_custom_only">
-                    <h6 style="margin: 20px 0 10px 0; color: #475569; font-size: 13px;">Typography</h6>
-                    <div class="row">
-                        <div class="col-md-6" style="margin-bottom: 10px;">
-                            <label class="faq-plugin-label">Font family</label>
-                            <select class="faq-plugin-select" id="page_design_font_family" style="width: 100%;">
-                                <option value="system">System Default</option>
-                                <option value="arial">Arial</option>
-                                <option value="helvetica">Helvetica</option>
-                                <option value="georgia">Georgia</option>
-                                <option value="times">Times New Roman</option>
-                                <option value="courier">Courier New</option>
-                                <option value="verdana">Verdana</option>
-                                <option value="roboto">Roboto</option>
-                                <option value="open-sans">Open Sans</option>
-                                <option value="lato">Lato</option>
-                                <option value="montserrat">Montserrat</option>
-                                <option value="poppins">Poppins</option>
-                                <option value="inter">Inter</option>
-                            </select>
-                        </div>
-                        <div class="col-md-2" style="margin-bottom: 10px;"><label class="faq-plugin-label">Title size</label><input type="number" class="faq-plugin-input" id="page_design_title_font_size" min="12" max="72" placeholder="32" style="width: 100%;"></div>
-                        <div class="col-md-2" style="margin-bottom: 10px;"><label class="faq-plugin-label">Question size</label><input type="number" class="faq-plugin-input" id="page_design_question_font_size" min="12" max="36" placeholder="18" style="width: 100%;"></div>
-                        <div class="col-md-2" style="margin-bottom: 10px;"><label class="faq-plugin-label">Answer size</label><input type="number" class="faq-plugin-input" id="page_design_answer_font_size" min="12" max="24" placeholder="16" style="width: 100%;"></div>
-                    </div>
-                    <h6 style="margin: 20px 0 10px 0; color: #475569; font-size: 13px;">Container &amp; card</h6>
-                    <div class="row">
-                        <div class="col-md-4" style="margin-bottom: 10px;"><label class="faq-plugin-label">Container width</label><select class="faq-plugin-select" id="page_design_container_width" style="width: 100%;" onchange="togglePageDesignContainerWidthCustom(this.value)"><option value="100%">Full Width (100%)</option><option value="900">Narrow (900px)</option><option value="1100">Medium (1100px)</option><option value="1400">Wide (1400px)</option><option value="custom">Custom</option></select></div>
-                        <div class="col-md-4" id="page_design_container_width_custom_wrapper" style="margin-bottom: 10px; display: none;"><label class="faq-plugin-label">Custom width</label><input type="number" class="faq-plugin-input" id="page_design_container_width_custom" min="300" max="2000" placeholder="900" style="width: 100%;"></div>
-                    </div>
-                    <div id="page_design_card_options" style="display: none;">
-                    <div class="row">
-                        <div class="col-md-3" style="margin-bottom: 10px;"><label class="faq-plugin-label">Card style</label>
-                            <select class="faq-plugin-select" id="page_design_card_style" style="width: 100%;">
-                                <option value="minimal">Minimal</option>
-                                <option value="shadow">Shadow</option>
-                                <option value="elevated">Elevated</option>
-                                <option value="bordered">Bordered</option>
-                                <option value="simple">Simple</option>
-                                <option value="flat">Flat</option>
-                            </select>
-                        </div>
-                        <div class="col-md-3" style="margin-bottom: 10px;"><label class="faq-plugin-label">Grid columns</label><select class="faq-plugin-select" id="page_design_grid_columns" style="width: 100%;"><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></div>
-                        <div class="col-md-3" style="margin-bottom: 10px;"><label class="faq-plugin-label">Card radius</label><input type="number" class="faq-plugin-input" id="page_design_card_radius" min="0" max="50" placeholder="12" style="width: 100%;"></div>
-                        <div class="col-md-3" style="margin-bottom: 10px;"><label class="faq-plugin-label">Card padding</label><input type="number" class="faq-plugin-input" id="page_design_card_padding" min="8" max="48" placeholder="24" style="width: 100%;"></div>
-                    </div>
-                    <div class="row">
-                        <div class="col-md-6" style="margin-bottom: 10px;"><label class="faq-plugin-label">Card icon URL</label><input type="text" class="faq-plugin-input" id="page_design_card_icon_url" placeholder="https://..." style="width: 100%;"></div>
-                        <div class="col-md-3" style="margin-bottom: 10px;"><label class="faq-plugin-label">Icon shape</label><select class="faq-plugin-select" id="page_design_card_icon_shape" style="width: 100%;"><option value="circle">Circle</option><option value="original">Original</option></select></div>
-                    </div>
-                    </div>
-                    </div>
-                    <div id="page_design_premade_section" style="display: none;">
-                    <h6 style="margin: 20px 0 10px 0; color: #475569; font-size: 13px;">Premade template backgrounds</h6>
-                    <p class="text-muted" style="font-size: 12px; margin-bottom: 12px;">Set a color to override the template background, or leave empty / click &quot;Use default&quot; to use the template&apos;s default.</p>
-                    <div class="row">
-                        <?php foreach ($design_config as $dk => $dinfo): ?>
-                        <div class="col-md-4" style="margin-bottom: 10px;">
-                            <label class="faq-plugin-label"><?php echo htmlspecialchars($dinfo['name']); ?></label>
-                            <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
-                                <input type="color" id="page_design_template_bg_<?php echo htmlspecialchars($dk); ?>" value="#ffffff" style="width: 44px; height: 34px; border: 1px solid #ddd; border-radius: 6px; cursor: pointer;">
-                                <input type="text" class="faq-plugin-input page_design_template_bg_text" data-template="<?php echo htmlspecialchars($dk); ?>" placeholder="Template default" value="" style="flex: 1; min-width: 80px; font-size: 12px;">
-                                <button type="button" class="faq-plugin-btn faq-plugin-btn-secondary page_design_template_bg_clear" data-template="<?php echo htmlspecialchars($dk); ?>" style="padding: 6px 10px; font-size: 11px; white-space: nowrap;" title="Use template default background">Use default</button>
-                            </div>
-                        </div>
-                        <?php endforeach; ?>
-                    </div>
-                    </div>
+                </div>
                 </div>
             </div>
             <div class="faq-plugin-modal-footer">
@@ -5329,12 +6243,15 @@ $design_config = array(
         'question_text_color' => $question_text_color,
         'answer_text_color' => $answer_text_color,
         'font_family' => $font_family,
+        'premade_font_mode' => $premade_font_mode,
+        'template_lock_mode' => $template_lock_mode,
         'title_font_size' => $title_font_size,
         'question_font_size' => $question_font_size,
         'answer_font_size' => $answer_font_size,
         'container_width' => $container_width,
         'card_style' => $card_style,
         'grid_columns' => (string)$grid_columns,
+        'video_columns' => (string)$video_columns,
         'card_radius' => (string)$card_radius,
         'card_padding' => (string)$card_padding,
         'card_icon_url' => $card_icon_url,
@@ -5541,6 +6458,7 @@ $design_config = array(
 
     // Debounce function for search inputs
     var searchDebounceTimers = {};
+
     function debounceSearch(inputId, callback, delay) {
         if (searchDebounceTimers[inputId]) {
             clearTimeout(searchDebounceTimers[inputId]);
@@ -5550,7 +6468,6 @@ $design_config = array(
         }, delay || 400);
     }
 
-
     window.handleLayoutTypeChange = function(layoutType) {
         var tabbedNote = document.getElementById('tabbed_layout_note');
         if (tabbedNote) {
@@ -5559,12 +6476,15 @@ $design_config = array(
         
         // Show/hide grid-specific options
         var gridColumnsWrapper = document.getElementById('grid_columns_wrapper');
+        var videoColumnsWrapper = document.getElementById('video_columns_wrapper');
         var cardRadiusWrapper = document.getElementById('card_radius_wrapper');
         var gridCardOptions = document.getElementById('grid_card_options');
         
         var isGridLayout = layoutType === 'grid-card';
+        var isVideoLayout = layoutType === 'video-multimedia';
         if (gridColumnsWrapper) gridColumnsWrapper.style.display = isGridLayout ? 'block' : 'none';
-        if (cardRadiusWrapper) cardRadiusWrapper.style.display = isGridLayout ? 'block' : 'none';
+        if (videoColumnsWrapper) videoColumnsWrapper.style.display = isVideoLayout ? 'block' : 'none';
+        if (cardRadiusWrapper) cardRadiusWrapper.style.display = 'block';
         if (gridCardOptions) {
             gridCardOptions.style.setProperty('display', isGridLayout ? 'block' : 'none', 'important');
         }
@@ -5600,22 +6520,26 @@ $design_config = array(
             b: parseInt(hex.substr(4, 2), 16)
         };
     }
+
     function faqBuildRgba(hex, alphaPercent) {
         var raw = parseInt(alphaPercent, 10);
         var a = (isNaN(raw) ? 100 : Math.max(0, Math.min(100, raw))) / 100;
         var rgb = faqHexToRgb(hex);
         return 'rgba(' + rgb.r + ',' + rgb.g + ',' + rgb.b + ',' + a + ')';
     }
+
     window.faqSyncBackgroundColorFromPicker = function() {
         var textEl = document.getElementById('customization_background_color_text');
         var text = textEl ? textEl.value.trim() : '';
         if (text) saveCustomizationSetting('background_color', text);
     };
+
     window.faqSyncBackgroundColorFromAlpha = function() {
         var textEl = document.getElementById('customization_background_color_text');
         var text = textEl ? textEl.value.trim() : '';
         if (text) saveCustomizationSetting('background_color', text);
     };
+
     window.faqSyncBackgroundColorFromText = function() {
         var text = (document.getElementById('customization_background_color_text').value || '').trim();
         var m = text.match(/^rgba?\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([\d.]+)\s*)?\)/);
@@ -5714,6 +6638,8 @@ $design_config = array(
             'customization_layout_type': 'layout_type',
             'customization_title_alignment': 'title_alignment',
             'customization_font_family': 'font_family',
+            'customization_premade_font_mode': 'premade_font_mode',
+            'customization_template_lock_mode': 'template_lock_mode',
             'customization_primary_color_text': 'primary_color',
             'customization_background_color_text': 'background_color',
             'customization_card_background_color_text': 'card_background_color',
@@ -5725,6 +6651,7 @@ $design_config = array(
             'customization_answer_font_size': 'answer_font_size',
             'customization_container_width': 'container_width',
             'customization_grid_columns': 'grid_columns',
+            'customization_video_columns': 'video_columns',
             'customization_card_radius': 'card_radius',
             'customization_card_padding': 'card_padding',
             'customization_card_style': 'card_style'
@@ -5741,6 +6668,8 @@ $design_config = array(
         if (textColorEl && textColorEl.value) data['text_color'] = textColorEl.value;
         return data;
     }
+
+
     window.refreshFaqLivePreview = function() {
         var el = document.getElementById('faq-live-preview-content');
         if (!el) return;
@@ -5771,11 +6700,14 @@ $design_config = array(
             }
         }, true, 0, true);
     };
+
     var faqLivePreviewDebounceTimer = null;
+
     window.refreshFaqLivePreviewDebounced = function(delayMs) {
         if (faqLivePreviewDebounceTimer) clearTimeout(faqLivePreviewDebounceTimer);
         faqLivePreviewDebounceTimer = setTimeout(function() { window.refreshFaqLivePreview(); }, delayMs || 500);
     };
+
     (function initFaqLivePreview() {
         function run() {
             var section = document.getElementById('custom_layout_section');
@@ -5845,6 +6777,8 @@ $design_config = array(
                             $('#customization_layout_type').val(defaults.layout_type || 'accordion');
                             $('#customization_title_alignment').val(defaults.title_alignment || 'center');
                             $('#customization_font_family').val(defaults.font_family || 'system');
+                            $('#customization_premade_font_mode').val(defaults.premade_font_mode || 'template_default');
+                            $('#customization_template_lock_mode').val(defaults.template_lock_mode || 'flexible');
 
                             function setSpectrumIfInited(selector, value) {
                                 var $el = $(selector);
@@ -5882,6 +6816,7 @@ $design_config = array(
                             
                             // Grid/Card settings
                             $('#customization_grid_columns').val(defaults.grid_columns || '3');
+                            $('#customization_video_columns').val(defaults.video_columns || '3');
                             $('#customization_card_radius').val(defaults.card_radius || '12');
                             $('#customization_card_padding').val(defaults.card_padding || '24');
                             $('#customization_card_icon_url').val(defaults.card_icon_url || '');
@@ -5899,6 +6834,101 @@ $design_config = array(
                 });
             }
         });
+    };
+
+    function getTemplateBgDefaults() {
+        return {
+            minimal: '#ffffff',
+            split: '#f5f5f0',
+            colorful: '#fef3f8',
+            modern: '#f8fafc',
+            simple: '#ffffff',
+            card: '#f1f5f9',
+            classic: '#fafafa'
+        };
+    }
+
+    window.runDesignConsistencyCheck = function() {
+        var $box = $('#design_consistency_results');
+        $box.show().html('<div class="alert alert-info"><i class="fa fa-spinner fa-spin"></i> Checking saved design keys…</div>');
+        sendAjax('check_design_consistency', {}, function(resp) {
+            if (!resp || resp.status !== 'success') {
+                $box.html('<div class="alert alert-danger"><i class="fa fa-exclamation-circle"></i> ' + ((resp && resp.message) ? resp.message : 'Consistency check failed.') + '</div>');
+                return;
+            }
+            var summary = resp.summary || {};
+            var html = '';
+            html += '<div class="alert alert-info" style="margin-bottom:8px;">';
+            html += '<strong>Summary:</strong> ';
+            html += 'Scopes: ' + (summary.scopes || 0) + ', ';
+            html += 'Issues: ' + (summary.issues || 0) + ', ';
+            html += 'Warnings: ' + (summary.warnings || 0);
+            html += '</div>';
+            if (Array.isArray(resp.global_warnings) && resp.global_warnings.length) {
+                html += '<div class="alert alert-warning"><strong>Global warnings:</strong><ul style="margin:6px 0 0 18px;">';
+                resp.global_warnings.forEach(function(w) { html += '<li>' + String(w) + '</li>'; });
+                html += '</ul></div>';
+            }
+            var scopes = resp.scopes || {};
+            var scopeKeys = Object.keys(scopes);
+            if (!scopeKeys.length) {
+                html += '<div class="alert alert-success" style="margin-bottom:0;"><i class="fa fa-check"></i> No scope-level design issues found.</div>';
+            } else {
+                html += '<div style="border:1px solid #e2e8f0;border-radius:6px;background:#fff;max-height:280px;overflow:auto;padding:10px;">';
+                scopeKeys.forEach(function(scope) {
+                    var info = scopes[scope] || {};
+                    var issues = info.issues || [];
+                    var warnings = info.warnings || [];
+                    html += '<div style="padding:6px 0;border-bottom:1px solid #f1f5f9;">';
+                    html += '<strong>' + scope + '</strong> ';
+                    if (issues.length) html += '<span class="faq-plugin-badge faq-plugin-badge-danger">' + issues.length + ' issue(s)</span> ';
+                    if (warnings.length) html += '<span class="faq-plugin-badge faq-plugin-badge-warning">' + warnings.length + ' warning(s)</span>';
+                    if (issues.length || warnings.length) {
+                        html += '<ul style="margin:6px 0 0 18px;">';
+                        issues.forEach(function(i) { html += '<li style="color:#b91c1c;">' + String(i) + '</li>'; });
+                        warnings.forEach(function(w) { html += '<li style="color:#92400e;">' + String(w) + '</li>'; });
+                        html += '</ul>';
+                    }
+                    html += '</div>';
+                });
+                html += '</div>';
+            }
+            $box.html(html);
+        }, true);
+    };
+
+    window.resetOnlyTemplateColors = function() {
+        var defaults = getTemplateBgDefaults();
+        var keys = Object.keys(defaults);
+        if (!keys.length) return;
+        var pending = keys.length;
+        keys.forEach(function(key) {
+            var val = defaults[key];
+            sendAjax('save_design_setting', { setting_key: 'template_bg_' + key, setting_value: val }, function() {
+                pending--;
+                if (pending <= 0) {
+                    keys.forEach(function(k) {
+                        var hex = defaults[k];
+                        $('#template_bg_' + k + '_spectrum').val(hex);
+                        $('.faq-template-bg-swatch[data-template-key="' + k + '"]').css('background-color', hex);
+                        try { $('#template_bg_' + k + '_spectrum').spectrum('set', hex); } catch (e) {}
+                    });
+                    refreshFaqLivePreviewDebounced(50);
+                    showToast('success', 'Template colors reset.');
+                }
+            }, true);
+        });
+    };
+
+    window.resetOnlyTypography = function() {
+        $('#customization_premade_font_mode').val('template_default');
+        $('#customization_font_family').val('system');
+        sendAjax('save_design_setting', { setting_key: 'premade_font_mode', setting_value: 'template_default' }, function() {
+            sendAjax('save_design_setting', { setting_key: 'font_family', setting_value: 'system' }, function() {
+                refreshFaqLivePreviewDebounced(50);
+                showToast('success', 'Text style reset.');
+            }, true);
+        }, true);
     };
 
     var paginationState = {
@@ -6305,12 +7335,15 @@ $design_config = array(
             
             // Show/hide grid-card options
             var gridColumnsWrapper = document.getElementById('grid_columns_wrapper');
+            var videoColumnsWrapper = document.getElementById('video_columns_wrapper');
             var cardRadiusWrapper = document.getElementById('card_radius_wrapper');
             var gridCardOptions = document.getElementById('grid_card_options');
             var isGridLayout = currentLayoutType === 'grid-card';
+            var isVideoLayout = currentLayoutType === 'video-multimedia';
             
             if (gridColumnsWrapper) gridColumnsWrapper.style.display = isGridLayout ? 'block' : 'none';
-            if (cardRadiusWrapper) cardRadiusWrapper.style.display = isGridLayout ? 'block' : 'none';
+            if (videoColumnsWrapper) videoColumnsWrapper.style.display = isVideoLayout ? 'block' : 'none';
+            if (cardRadiusWrapper) cardRadiusWrapper.style.display = 'block';
             if (gridCardOptions) gridCardOptions.style.setProperty('display', isGridLayout ? 'block' : 'none', 'important');
         }
         
@@ -8266,17 +9299,25 @@ $design_config = array(
         $('.modal-backdrop').remove();
     }
 
-    var pageDesignModalScope = { page_id: null, data_id: null, page_type: '' };
+    var pageDesignModalScope = { page_id: null, data_id: null, page_type: '', hasOverrides: false, isMergedMode: false };
+    var pageDesignCopiedOverrides = null;
 
     function openPageDesignModal(pageId, dataId, pageType, displayName) {
         pageDesignModalScope.page_id = pageId;
         pageDesignModalScope.data_id = dataId;
         pageDesignModalScope.page_type = (typeof pageType === 'string') ? pageType : (pageType || '');
+        pageDesignModalScope.hasOverrides = false;
+        pageDesignModalScope.isMergedMode = false;
+        $('#pageDesignModal').removeClass('page-design-expanded');
         $('#pageDesignModalLabel').html('<i class="fa fa-paint-brush"></i> Design for this page');
-        $('#pageDesignModalPageName').text(displayName || 'Page');
-        $('#page_design_override_check').prop('checked', false);
-        $('#page_design_form_wrap').hide();
-        $('#page_design_clear_btn').hide();
+        $("#pageDesignModalPageName").text(displayName || 'Page');
+        $("#page_design_override_check").prop('checked', false);
+        $("#page_design_form_wrap").css('display', 'none');
+        $("#page_design_clear_btn").hide();
+        updatePageDesignPreviewSourceBadge();
+        setPageDesignTopControlsState(false);
+        loadPageDesignOverrideSources();
+        detectPageDesignMergedMode();
         loadPageDesignOverrides();
         $('#pageDesignModal').modal('show');
     }
@@ -8287,17 +9328,368 @@ $design_config = array(
         $('.modal-backdrop').remove();
     }
 
+    function setPageDesignTopControlsState(enabled) {
+        $('#page_design_top_meta').css('display', enabled ? 'flex' : 'none');
+        $('#page_design_mode_toggle').prop('disabled', !enabled);
+        updatePageDesignPreviewSourceBadge();
+    }
+
+    function updatePageDesignPreviewSourceBadge() {
+        var $badge = $('#page_design_preview_source_badge');
+        var $badgePremade = $('#page_design_preview_source_badge_premade');
+        if (!$badge.length && !$badgePremade.length) return;
+        var label = 'Global';
+        var cls = 'faq-plugin-badge-info';
+        if (pageDesignModalScope.isMergedMode) {
+            label = 'Merged Group Mode';
+            cls = 'faq-plugin-badge-primary';
+        } else if (pageDesignModalScope.hasOverrides) {
+            label = 'Page Override';
+            cls = 'faq-plugin-badge-success';
+        } else if ($('#page_design_override_check').is(':checked')) {
+            label = 'Global (Unsaved Override)';
+            cls = 'faq-plugin-badge-secondary';
+        }
+        [$badge, $badgePremade].forEach(function($el) {
+            if (!$el || !$el.length) return;
+            $el.removeClass('faq-plugin-badge-info faq-plugin-badge-primary faq-plugin-badge-success faq-plugin-badge-secondary')
+                .addClass(cls)
+                .text(label);
+        });
+    }
+
+    function detectPageDesignMergedMode() {
+        sendAjax('get_page_merged_groups', {
+            page_id: pageDesignModalScope.page_id || 0,
+            data_id: pageDesignModalScope.data_id || 0,
+            page_type: pageDesignModalScope.page_type || ''
+        }, function(resp) {
+            var merged = !!(resp && resp.status === 'success' && Array.isArray(resp.group_ids) && resp.group_ids.length);
+            pageDesignModalScope.isMergedMode = merged;
+            updatePageDesignPreviewSourceBadge();
+        }, true);
+    }
+
+    function loadPageDesignOverrideSources() {
+        var $sel = $('#page_design_copy_source');
+        if (!$sel.length) return;
+        $sel.html('<option value="">Loading pages…</option>');
+        sendAjax('get_page_design_override_sources', {}, function(resp) {
+            $sel.html('<option value="">Select page…</option>');
+            if (!(resp && resp.status === 'success' && Array.isArray(resp.sources))) return;
+            resp.sources.forEach(function(src) {
+                if (!src || !src.scope) return;
+                var label = src.label || src.scope;
+                $sel.append('<option value="' + String(src.scope).replace(/"/g, '&quot;') + '">' + $('<div/>').text(label).html() + '</option>');
+            });
+        }, true);
+    }
+
     function togglePageDesignForm(checked) {
-        $('#page_design_form_wrap').toggle(checked);
+        $('#pageDesignModal').toggleClass('page-design-expanded', !!checked);
+        $('#page_design_form_wrap').css('display', checked ? 'flex' : 'none');
         $('#page_design_clear_btn').toggle(checked && pageDesignModalScope.hasOverrides);
+        setPageDesignTopControlsState(!!checked);
         if (checked) {
             if (!pageDesignModalScope.hasOverrides && typeof faqGlobalDesignSettings === 'object') {
                 applyGlobalDesignToPageForm(faqGlobalDesignSettings);
             }
+            syncPageDesignModeToggleFromPreset();
             togglePageDesignPresetSections($('#page_design_design_preset').val());
+            togglePageDesignPreviewMode($('#page_design_design_preset').val());
             ensurePageDesignColorInputsValid();
             togglePageDesignContainerWidthCustom($('#page_design_container_width').val());
+            initPageDesignModalAccordion();
+            if (typeof window.collapsePageDesignModalAccordion === 'function') window.collapsePageDesignModalAccordion();
+            initPageDesignModalSpectrum();
+            setTimeout(function() { refreshPageDesignPreview(); }, 100);
         }
+        updatePageDesignPreviewSourceBadge();
+    }
+
+    function syncPageDesignModeToggleFromPreset() {
+        var preset = $('#page_design_design_preset').val() || 'custom';
+        var isTemplates = (preset !== 'custom');
+        $('#page_design_mode_toggle').prop('checked', isTemplates);
+        $('#page_design_toggle_label_custom').css('opacity', isTemplates ? '0.5' : '1');
+        $('#page_design_toggle_label_template').css('opacity', isTemplates ? '1' : '0.5');
+    }
+
+    function togglePageDesignMode(showTemplates) {
+        var preset = $('#page_design_design_preset').val() || 'custom';
+        if (showTemplates) {
+            if (preset === 'custom' && designConfigData) {
+                var firstKey = Object.keys(designConfigData)[0];
+                if (firstKey) {
+                    $('#page_design_design_preset').val(firstKey);
+                    preset = firstKey;
+                }
+            }
+            $('#page_design_toggle_label_custom').css('opacity', '0.5');
+            $('#page_design_toggle_label_template').css('opacity', '1');
+        } else {
+            $('#page_design_design_preset').val('custom');
+            preset = 'custom';
+            $('#page_design_toggle_label_custom').css('opacity', '1');
+            $('#page_design_toggle_label_template').css('opacity', '0.5');
+        }
+        handlePageDesignPresetChange(preset);
+        refreshPageDesignPreviewDebounced();
+    }
+
+    function togglePageDesignPreviewMode(preset) {
+        var isCustom = (preset === 'custom');
+        $('#page_design_preview_custom').toggle(isCustom);
+        $('#page_design_preview_premade').toggle(!isCustom);
+        $('.faq-page-design-template-card').removeClass('active').filter('[data-design-preset="' + (preset || '') + '"]').addClass('active');
+        if (isCustom) setTimeout(function() { refreshPageDesignPreview(); }, 50);
+        if (!isCustom && typeof initPageDesignModalSpectrum === 'function') setTimeout(initPageDesignModalSpectrum, 0);
+    }
+
+    function getPageDesignPreviewFormData() {
+        var data = {};
+        var idToKey = {
+            'page_design_layout_type': 'layout_type',
+            'page_design_title_alignment': 'title_alignment',
+            'page_design_font_family': 'font_family',
+            'page_design_premade_font_mode': 'premade_font_mode',
+            'page_design_template_lock_mode': 'template_lock_mode',
+            'page_design_primary_color_text': 'primary_color',
+            'page_design_background_color_text': 'background_color',
+            'page_design_card_background_color_text': 'card_background_color',
+            'page_design_title_text_color_text': 'title_text_color',
+            'page_design_question_text_color_text': 'question_text_color',
+            'page_design_answer_text_color_text': 'answer_text_color',
+            'page_design_text_color_text': 'text_color',
+            'page_design_title_font_size': 'title_font_size',
+            'page_design_question_font_size': 'question_font_size',
+            'page_design_answer_font_size': 'answer_font_size',
+            'page_design_container_width': 'container_width',
+            'page_design_grid_columns': 'grid_columns',
+            'page_design_video_columns': 'video_columns',
+            'page_design_card_radius': 'card_radius',
+            'page_design_card_padding': 'card_padding',
+            'page_design_card_style': 'card_style',
+            'page_design_design_preset': 'design_preset'
+        };
+        for (var id in idToKey) {
+            var input = document.getElementById(id);
+            if (input && (input.value || input.value === 0)) data[idToKey[id]] = input.value;
+        }
+        if (data.container_width === 'custom') {
+            var customWidthInput = document.getElementById('page_design_container_width_custom');
+            data.container_width = (customWidthInput && customWidthInput.value) ? customWidthInput.value : '900';
+        }
+        return data;
+    }
+
+    window.refreshPageDesignPreview = function() {
+        var el = document.getElementById('page_design_live_preview_content');
+        if (!el) return;
+        var customPanel = document.getElementById('page_design_preview_custom');
+        if (!customPanel || customPanel.style.display === 'none') return;
+        el.classList.add('faq-live-preview-loading');
+        el.innerHTML = '<p class="faq-live-preview-placeholder"><i class="fa fa-spinner fa-spin"></i> Loading preview…</p>';
+        var previewData = typeof getPageDesignPreviewFormData === 'function' ? getPageDesignPreviewFormData() : {};
+        sendAjax('faq_preview_document', previewData, function(response) {
+            el.classList.remove('faq-live-preview-loading');
+            if (response && response.status === 'success' && response.html) {
+                var iframe = el.querySelector('.faq-live-preview-iframe');
+                if (!iframe) {
+                    iframe = document.createElement('iframe');
+                    iframe.className = 'faq-live-preview-iframe';
+                    iframe.setAttribute('sandbox', 'allow-same-origin allow-scripts');
+                    iframe.title = 'FAQ Live Preview';
+                }
+                el.innerHTML = '';
+                el.appendChild(iframe);
+                try {
+                    iframe.srcdoc = response.html;
+                } catch (err) {
+                    el.innerHTML = '<p class="faq-live-preview-placeholder" style="color:#94a3b8;"><i class="fa fa-info-circle"></i> Preview could not be loaded.</p>';
+                }
+            } else {
+                el.innerHTML = '<p class="faq-live-preview-placeholder" style="color:#94a3b8;"><i class="fa fa-info-circle"></i> Preview will appear here.</p>';
+            }
+        }, true, 0, true);
+    };
+
+    var pageDesignPreviewDebounceTimer = null;
+    window.refreshPageDesignPreviewDebounced = function(delayMs) {
+        if (pageDesignPreviewDebounceTimer) clearTimeout(pageDesignPreviewDebounceTimer);
+        pageDesignPreviewDebounceTimer = setTimeout(function() { window.refreshPageDesignPreview(); }, delayMs || 500);
+    };
+
+    function initPageDesignModalAccordion() {
+        var accordion = document.getElementById('pageDesignCustomAccordion');
+        if (!accordion) return;
+
+        function getVisibleSections() {
+            return Array.prototype.slice.call(accordion.querySelectorAll('.accordion-section')).filter(function(section) {
+                return section.offsetParent !== null;
+            });
+        }
+
+        function closeSection(section) {
+            if (!section) return;
+            var content = section.querySelector('.accordion-content');
+            var icon = section.querySelector('.expand_module i');
+            var header = section.querySelector('.accordion-header');
+            if (content) content.classList.remove('is-open');
+            if (icon) icon.className = 'fa fa-chevron-down';
+            if (header) header.setAttribute('aria-expanded', 'false');
+        }
+
+        window.syncPageDesignModalAccordionState = function() {
+            Array.prototype.slice.call(accordion.querySelectorAll('.accordion-section')).forEach(function(section) {
+                var content = section.querySelector('.accordion-content');
+                var icon = section.querySelector('.expand_module i');
+                var header = section.querySelector('.accordion-header');
+                var visible = section.offsetParent !== null;
+                var isOpen = !!(visible && content && content.classList.contains('is-open'));
+                if (!visible && content) content.classList.remove('is-open');
+                if (icon) icon.className = isOpen ? 'fa fa-chevron-up' : 'fa fa-chevron-down';
+                if (header) header.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+            });
+        };
+
+        window.collapsePageDesignModalAccordion = function() {
+            getVisibleSections().forEach(function(section) { closeSection(section); });
+        };
+
+        if (accordion.dataset.bound === '1') {
+            if (typeof window.syncPageDesignModalAccordionState === 'function') window.syncPageDesignModalAccordionState();
+            return;
+        }
+        accordion.dataset.bound = '1';
+
+        accordion.addEventListener('click', function(e) {
+            var header = e.target.closest('.accordion-header');
+            if (!header || !accordion.contains(header)) return;
+            var section = header.closest('.accordion-section');
+            var content = section ? section.querySelector('.accordion-content') : null;
+            if (!section || !content) return;
+            if (content.classList.contains('is-open')) {
+                closeSection(section);
+            } else {
+                getVisibleSections().forEach(function(s) { if (s !== section) closeSection(s); });
+                content.classList.add('is-open');
+                var icon = section.querySelector('.expand_module i');
+                var linkHeader = section.querySelector('.accordion-header');
+                if (icon) icon.className = 'fa fa-chevron-up';
+                if (linkHeader) linkHeader.setAttribute('aria-expanded', 'true');
+            }
+        });
+
+        accordion.addEventListener('keydown', function(e) {
+            if (e.key !== 'Enter' && e.key !== ' ') return;
+            var header = e.target.closest('.accordion-header');
+            if (!header || !accordion.contains(header)) return;
+            e.preventDefault();
+            header.click();
+        });
+
+        if (typeof window.syncPageDesignModalAccordionState === 'function') window.syncPageDesignModalAccordionState();
+    }
+
+    function initPageDesignModalSpectrum() {
+        if (typeof jQuery === 'undefined' || !jQuery.fn.spectrum) return;
+        var $ = jQuery;
+        var appendToBody = 'body';
+        $('#pageDesignModal .faq-spectrum-input').each(function() {
+            var $el = $(this);
+            if ($el.data('spectrum')) return;
+            var isAlpha = $el.hasClass('faq-spectrum-alpha');
+            $el.spectrum({
+                showInput: true,
+                showButtons: true,
+                showAlpha: isAlpha,
+                preferredFormat: isAlpha ? 'rgb' : 'hex',
+                appendTo: appendToBody,
+                containerClassName: 'faq-page-design-spectrum-container',
+                change: function(c) {
+                    if (!c) return;
+                    var val;
+                    if (isAlpha) {
+                        var r = c.toRgb();
+                        val = 'rgba(' + r.r + ',' + r.g + ',' + r.b + ',' + (typeof c.alpha === 'number' ? c.alpha : 1) + ')';
+                    } else {
+                        val = c.toHexString();
+                    }
+                    $el.val(val);
+                    if (typeof window.togglePageDesignDefaultTextColorVisibility === 'function') window.togglePageDesignDefaultTextColorVisibility();
+                    if (typeof window.refreshPageDesignPreviewDebounced === 'function') window.refreshPageDesignPreviewDebounced();
+                }
+            });
+        });
+        $('#pageDesignModal .page-design-template-bg').each(function() {
+            var $el = $(this);
+            if ($el.data('spectrum')) return;
+            var tk = $el.data('template-key');
+            $el.spectrum({
+                showInput: true,
+                showButtons: true,
+                showAlpha: false,
+                preferredFormat: 'hex',
+                containerClassName: 'faq-page-design-tpl-spectrum',
+                replacerClassName: 'faq-page-design-tpl-replacer',
+                appendTo: appendToBody,
+                show: function() {
+                    var inst = $el.data('spectrum');
+                    var $replacer = (inst && inst.replacer && inst.replacer.length) ? inst.replacer : $el.siblings('.faq-page-design-tpl-replacer').first();
+                    var trigger = ($replacer && $replacer[0]) ? $replacer[0] : null;
+                    if (!trigger) return;
+                    function positionPicker() {
+                        var rect = trigger.getBoundingClientRect();
+                        var $c = (inst && inst.container) || $('body .sp-container.faq-page-design-tpl-spectrum').last() || $('body .faq-page-design-tpl-spectrum').last();
+                        if (!$c || !$c.length) return false;
+                        var viewportW = window.innerWidth || document.documentElement.clientWidth || 0;
+                        var viewportH = window.innerHeight || document.documentElement.clientHeight || 0;
+                        var pickerW = $c.outerWidth() || 220;
+                        var pickerH = $c.outerHeight() || 310;
+                        var margin = 8;
+
+                        // Default: show below trigger.
+                        var top = rect.bottom + 6;
+                        // If it would overflow bottom, flip above trigger.
+                        if ((top + pickerH) > (viewportH - margin)) {
+                            top = rect.top - pickerH - 6;
+                        }
+                        // Clamp vertically within viewport.
+                        top = Math.max(margin, Math.min(top, viewportH - pickerH - margin));
+
+                        // Start aligned to trigger left, then clamp horizontally.
+                        var left = rect.left;
+                        if ((left + pickerW) > (viewportW - margin)) {
+                            left = viewportW - pickerW - margin;
+                        }
+                        left = Math.max(margin, left);
+
+                        $c.css({ position: 'fixed', top: top + 'px', left: left + 'px' });
+                        return true;
+                    }
+                    if (!positionPicker()) setTimeout(positionPicker, 0);
+                    setTimeout(positionPicker, 50);
+                },
+                change: function(c) {
+                    if (!c) return;
+                    var val = c.toHexString();
+                    $el.val(val);
+                    if (typeof window.refreshPageDesignPreviewDebounced === 'function') window.refreshPageDesignPreviewDebounced();
+                }
+            });
+        });
+        $(document).off('click.faqPageDesignCard', '#pageDesignModal .faq-page-design-template-card').on('click.faqPageDesignCard', '#pageDesignModal .faq-page-design-template-card', function(e) {
+            if ($(e.target).closest('.faq-template-bg-reset, .faq-page-design-tpl-replacer').length) return;
+            var preset = $(this).data('design-preset');
+            if (!preset) return;
+            $('#page_design_design_preset').val(preset);
+            $('#page_design_mode_toggle').prop('checked', true);
+            $('#page_design_toggle_label_custom').css('opacity', '0.5');
+            $('#page_design_toggle_label_template').css('opacity', '1');
+            handlePageDesignPresetChange(preset);
+            refreshPageDesignPreviewDebounced();
+        });
     }
 
     function applyGlobalDesignToPageForm(o) {
@@ -8313,6 +9705,8 @@ $design_config = array(
         setPageDesignColor('page_design_question_text_color', o.question_text_color || '#1f2937');
         setPageDesignColor('page_design_answer_text_color', o.answer_text_color || '#1f2937');
         $('#page_design_font_family').val(o.font_family || 'system');
+        $('#page_design_premade_font_mode').val(o.premade_font_mode || 'template_default');
+        $('#page_design_template_lock_mode').val(o.template_lock_mode || 'flexible');
         $('#page_design_title_font_size').val(o.title_font_size || '32');
         $('#page_design_question_font_size').val(o.question_font_size || '18');
         $('#page_design_answer_font_size').val(o.answer_font_size || '16');
@@ -8327,6 +9721,7 @@ $design_config = array(
         togglePageDesignContainerWidthCustom($('#page_design_container_width').val());
         $('#page_design_card_style').val(o.card_style || 'shadow');
         $('#page_design_grid_columns').val(o.grid_columns || '3');
+        $('#page_design_video_columns').val(o.video_columns || '3');
         $('#page_design_card_radius').val(o.card_radius || '12');
         $('#page_design_card_padding').val(o.card_padding || '24');
         $('#page_design_card_icon_url').val(o.card_icon_url || '');
@@ -8338,57 +9733,61 @@ $design_config = array(
             Object.keys(designConfigData).forEach(function(tk) {
                 var defaultBg = (designConfigData[tk] && designConfigData[tk].default_bg) ? designConfigData[tk].default_bg : '#ffffff';
                 if (defaultBg.indexOf('#') !== 0) defaultBg = '#' + defaultBg;
-                var colorEl = document.getElementById('page_design_template_bg_' + tk);
-                var textEl = document.querySelector('.page_design_template_bg_text[data-template="' + tk + '"]');
-                if (colorEl) colorEl.value = defaultBg;
-                if (textEl) { textEl.val(defaultBg); textEl.removeAttr('placeholder'); }
+                var $spec = $('#page_design_template_bg_' + tk + '_spectrum');
+                if ($spec.length) {
+                    $spec.val(defaultBg);
+                    try { if (typeof $spec.spectrum === 'function') $spec.spectrum('set', defaultBg); } catch (e) {}
+                }
             });
         }
     }
 
     function ensurePageDesignColorInputsValid() {
         var defaults = [
-            ['page_design_primary_color', '#1e3a8a'],
-            ['page_design_card_background_color', '#ffffff'],
-            ['page_design_text_color', '#1f2937'],
-            ['page_design_title_text_color', '#1f2937'],
-            ['page_design_question_text_color', '#1f2937'],
-            ['page_design_answer_text_color', '#1f2937']
+            ['page_design_primary_color_text', '#1e3a8a'],
+            ['page_design_card_background_color_text', '#ffffff'],
+            ['page_design_text_color_text', '#1f2937'],
+            ['page_design_title_text_color_text', '#1f2937'],
+            ['page_design_question_text_color_text', '#1f2937'],
+            ['page_design_answer_text_color_text', '#1f2937']
         ];
         defaults.forEach(function(pair) {
             var id = pair[0], fallback = pair[1];
             var el = document.getElementById(id);
-            var textEl = document.getElementById(id + '_text');
-            if (el && (!el.value || !/^#?[0-9a-fA-F]{6}$/.test(el.value))) {
+            if (el && (!el.value || !/^#?[0-9a-fA-F]{6}$/.test(String(el.value).trim()))) {
                 el.value = fallback;
-                if (textEl) textEl.value = fallback;
+                try { if (typeof jQuery !== 'undefined') jQuery(el).spectrum('set', fallback); } catch (e) {}
             }
         });
-        var bgColor = document.getElementById('page_design_background_color');
         var bgText = document.getElementById('page_design_background_color_text');
-        var bgAlpha = document.getElementById('page_design_background_alpha');
-        if (bgColor && (!bgColor.value || !/^#?[0-9a-fA-F]{6}$/.test(bgColor.value))) {
-            bgColor.value = '#ffffff';
-            if (bgText) bgText.value = 'rgba(255,255,255,1)';
-            if (bgAlpha) bgAlpha.value = 100;
+        if (bgText && (!bgText.value || (bgText.value.indexOf('rgba') !== 0 && !/^#?[0-9a-fA-F]{6}$/.test(String(bgText.value).trim())))) {
+            bgText.value = 'rgba(255,255,255,1)';
+            try { if (typeof jQuery !== 'undefined') jQuery(bgText).spectrum('set', 'rgba(255,255,255,1)'); } catch (e) {}
         }
     }
 
     function togglePageDesignPresetSections(preset) {
         var isCustom = (preset === 'custom');
+        var $wrap = $('#page_design_form_wrap');
         if (isCustom) {
-            $('#page_design_premade_section').hide();
+            $wrap.removeClass('faq-page-design-mode-templates');
             $('.page_design_custom_only').show();
             togglePageDesignLayoutSections($('#page_design_layout_type').val());
+            if (typeof window.syncPageDesignModalAccordionState === 'function') window.syncPageDesignModalAccordionState();
         } else {
-            $('#page_design_premade_section').show();
+            $wrap.addClass('faq-page-design-mode-templates');
             $('.page_design_custom_only').hide();
         }
     }
 
     function togglePageDesignLayoutSections(layoutType) {
         var cardOpts = document.getElementById('page_design_card_options');
-        if (cardOpts) cardOpts.style.display = (layoutType === 'grid-card') ? 'block' : 'none';
+        var gridCols = document.getElementById('page_design_grid_columns_wrap');
+        var cardIcon = document.getElementById('page_design_card_icon_wrap');
+        if (cardOpts) cardOpts.style.display = 'block';
+        if (gridCols) gridCols.style.display = (layoutType === 'grid-card') ? 'block' : 'none';
+        if (cardIcon) cardIcon.style.display = (layoutType === 'grid-card') ? 'flex' : 'none';
+        if (typeof window.syncPageDesignModalAccordionState === 'function') window.syncPageDesignModalAccordionState();
     }
 
     function togglePageDesignContainerWidthCustom(containerWidthVal) {
@@ -8413,54 +9812,38 @@ $design_config = array(
         if (hex.length !== 6 || !/^[0-9a-fA-F]{6}$/.test(hex)) return { r: 255, g: 255, b: 255 };
         return { r: parseInt(hex.substr(0, 2), 16), g: parseInt(hex.substr(2, 2), 16), b: parseInt(hex.substr(4, 2), 16) };
     }
+
     function pageDesignBuildRgba(hex, alphaPercent) {
         var raw = parseInt(alphaPercent, 10);
         var a = (isNaN(raw) ? 100 : Math.max(0, Math.min(100, raw))) / 100;
         var rgb = pageDesignHexToRgb(hex);
         return 'rgba(' + rgb.r + ',' + rgb.g + ',' + rgb.b + ',' + a + ')';
     }
-    function pageDesignSyncBackgroundFromPicker() {
-        var hex = document.getElementById('page_design_background_color').value;
-        var alphaEl = document.getElementById('page_design_background_alpha');
-        var alpha = alphaEl ? alphaEl.value : 100;
-        var rgba = pageDesignBuildRgba(hex, alpha);
-        var t = document.getElementById('page_design_background_color_text');
-        if (t) t.value = rgba;
-    }
-    function pageDesignSyncBackgroundFromAlpha() {
-        var hex = document.getElementById('page_design_background_color').value;
-        var alphaEl = document.getElementById('page_design_background_alpha');
-        var alpha = alphaEl ? alphaEl.value : 100;
-        var rgba = pageDesignBuildRgba(hex, alpha);
-        var t = document.getElementById('page_design_background_color_text');
-        if (t) t.value = rgba;
-    }
+
     function pageDesignSetBackgroundFromValue(val) {
         val = (val || '').trim();
-        var hexEl = document.getElementById('page_design_background_color');
         var textEl = document.getElementById('page_design_background_color_text');
-        var alphaEl = document.getElementById('page_design_background_alpha');
+        if (!textEl) return;
         var m = val.match(/^rgba?\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([\d.]+)\s*)?\)/);
         if (m) {
-            var r = parseInt(m[1], 10), g = parseInt(m[2], 10), b = parseInt(m[3], 10);
-            var hex = '#' + ('0' + r.toString(16)).slice(-2) + ('0' + g.toString(16)).slice(-2) + ('0' + b.toString(16)).slice(-2);
-            if (hexEl) hexEl.value = hex;
-            var a = typeof m[4] !== 'undefined' ? Math.round(parseFloat(m[4]) * 100) : 100;
-            if (alphaEl) alphaEl.value = Math.max(0, Math.min(100, a));
-            if (textEl) textEl.value = val;
+            textEl.value = val;
+            var $el = $(textEl);
+            try { if (typeof $el.spectrum === 'function') $el.spectrum('set', val); } catch (e) {}
             return;
         }
         if (/^#?[0-9a-fA-F]{6}$/.test(val)) {
             var hex = val.charAt(0) === '#' ? val : '#' + val;
-            if (hexEl) hexEl.value = hex;
-            if (alphaEl) alphaEl.value = 100;
-            if (textEl) textEl.value = pageDesignBuildRgba(hex, 100);
+            var rgba = pageDesignBuildRgba(hex, 100);
+            textEl.value = rgba;
+            var $el = $(textEl);
+            try { if (typeof $el.spectrum === 'function') $el.spectrum('set', rgba); } catch (e) {}
         }
     }
 
     function handlePageDesignPresetChange(preset) {
         if (!$('#page_design_override_check').is(':checked')) return;
         togglePageDesignPresetSections(preset);
+        togglePageDesignPreviewMode(preset);
         togglePageDesignLayoutSections($('#page_design_layout_type').val());
         togglePageDesignContainerWidthCustom($('#page_design_container_width').val());
     }
@@ -8477,8 +9860,10 @@ $design_config = array(
             if (hasOverrides) {
                 pageDesignModalScope.hasOverrides = true;
                 $('#page_design_override_check').prop('checked', true);
-                $('#page_design_form_wrap').show();
+                $('#page_design_form_wrap').css('display', 'flex');
                 $('#page_design_clear_btn').show();
+                $('#pageDesignModal').addClass('page-design-expanded');
+                setPageDesignTopControlsState(true);
                 var preset = overridePreset !== undefined ? overridePreset : (o.design_preset || 'custom');
                 $('#page_design_design_preset').val(preset);
                 $('#page_design_layout_type').val(o.layout_type || 'accordion');
@@ -8491,6 +9876,8 @@ $design_config = array(
                 setPageDesignColor('page_design_question_text_color', o.question_text_color || '#1f2937');
                 setPageDesignColor('page_design_answer_text_color', o.answer_text_color || '#1f2937');
                 $('#page_design_font_family').val(o.font_family || 'system');
+                $('#page_design_premade_font_mode').val(o.premade_font_mode || 'template_default');
+                $('#page_design_template_lock_mode').val(o.template_lock_mode || (faqGlobalDesignSettings.template_lock_mode || 'flexible'));
                 $('#page_design_title_font_size').val(o.title_font_size || '32');
                 $('#page_design_question_font_size').val(o.question_font_size || '18');
                 $('#page_design_answer_font_size').val(o.answer_font_size || '16');
@@ -8517,51 +9904,107 @@ $design_config = array(
                     var defaultBg = (designConfigData && designConfigData[tk] && designConfigData[tk].default_bg) ? designConfigData[tk].default_bg : '#ffffff';
                     if (defaultBg.indexOf('#') !== 0) defaultBg = '#' + defaultBg;
                     var displayVal = (v && v.length) ? v : defaultBg;
-                    var colorEl = document.getElementById('page_design_template_bg_' + tk);
-                    var textEl = document.querySelector('.page_design_template_bg_text[data-template="' + tk + '"]');
-                    if (colorEl) colorEl.value = displayVal;
-                    if (textEl) { textEl.value = displayVal; textEl.removeAttribute('placeholder'); }
+                    var $spec = $('#page_design_template_bg_' + tk + '_spectrum');
+                    if ($spec.length) {
+                        $spec.val(displayVal);
+                        try { if (typeof $spec.spectrum === 'function') $spec.spectrum('set', displayVal); } catch (e) {}
+                    }
                 });
+                syncPageDesignModeToggleFromPreset();
                 togglePageDesignPresetSections(preset);
+                togglePageDesignPreviewMode(preset);
                 togglePageDesignLayoutSections(o.layout_type || 'accordion');
                 togglePageDesignDefaultTextColorVisibility();
+                initPageDesignModalSpectrum();
+                setTimeout(function() { refreshPageDesignPreview(); }, 150);
+                updatePageDesignPreviewSourceBadge();
             } else {
                 pageDesignModalScope.hasOverrides = false;
                 $('#page_design_override_check').prop('checked', false);
-                $('#page_design_form_wrap').hide();
+                $('#page_design_form_wrap').css('display', 'none');
                 $('#page_design_clear_btn').hide();
+                $('#pageDesignModal').removeClass('page-design-expanded');
+                setPageDesignTopControlsState(false);
+                updatePageDesignPreviewSourceBadge();
             }
         }, true);
     }
 
     function setPageDesignColor(prefix, hex) {
         hex = (hex && hex.indexOf('#') === 0) ? hex : ('#' + (hex || '000000'));
-        $('#' + prefix).val(hex);
-        var textEl = $('#' + prefix + '_text');
-        if (textEl.length) textEl.val(hex);
+        var textId = prefix + '_text';
+        var $textEl = $('#' + textId);
+        if ($textEl.length) {
+            $textEl.val(hex);
+            try { if (typeof $textEl.spectrum === 'function') $textEl.spectrum('set', hex); } catch (e) {}
+        }
     }
+
+    window.copyPageDesignFromSelected = function() {
+        var scope = $('#page_design_copy_source').val();
+        if (!scope) {
+            showToast('error', 'Select a page source first.');
+            return;
+        }
+        sendAjax('get_page_design_overrides_by_scope', { scope: scope }, function(resp) {
+            if (!(resp && resp.status === 'success' && resp.overrides)) {
+                showToast('error', (resp && resp.message) ? resp.message : 'Unable to copy overrides.');
+                return;
+            }
+            pageDesignCopiedOverrides = resp.overrides;
+            showToast('success', 'Design copied from selected page.');
+        }, true);
+    };
+
+    window.pastePageDesignOverrides = function() {
+        if (!pageDesignCopiedOverrides || typeof pageDesignCopiedOverrides !== 'object') {
+            showToast('error', 'No copied overrides found. Copy from a source page first.');
+            return;
+        }
+        pageDesignModalScope.hasOverrides = true;
+        $('#page_design_override_check').prop('checked', true);
+        $('#page_design_form_wrap').css('display', 'flex');
+        $('#page_design_clear_btn').show();
+        $('#pageDesignModal').addClass('page-design-expanded');
+        setPageDesignTopControlsState(true);
+        applyGlobalDesignToPageForm(pageDesignCopiedOverrides);
+        var preset = pageDesignCopiedOverrides.design_preset || 'custom';
+        $('#page_design_design_preset').val(preset);
+        handlePageDesignPresetChange(preset);
+        refreshPageDesignPreviewDebounced(50);
+        updatePageDesignPreviewSourceBadge();
+        showToast('success', 'Copied overrides pasted. Save to apply.');
+    };
+
+    window.resetPageTemplateColorsLocal = function() {
+        var defaults = getTemplateBgDefaults();
+        Object.keys(defaults).forEach(function(tk) {
+            var hex = defaults[tk];
+            var $spec = $('#page_design_template_bg_' + tk + '_spectrum');
+            if ($spec.length) {
+                $spec.val(hex);
+                try { if (typeof $spec.spectrum === 'function') $spec.spectrum('set', hex); } catch (e) {}
+            }
+        });
+        refreshPageDesignPreviewDebounced(50);
+    };
+
+    window.resetPageTypographyLocal = function() {
+        $('#page_design_premade_font_mode').val('template_default');
+        $('#page_design_font_family').val('system');
+        refreshPageDesignPreviewDebounced(50);
+    };
 
     $(document).on('click', '.page_design_template_bg_clear', function() {
         var tk = $(this).data('template');
         var defaultHex = (designConfigData && designConfigData[tk] && designConfigData[tk].default_bg) ? designConfigData[tk].default_bg : '#ffffff';
         if (defaultHex.indexOf('#') !== 0) defaultHex = '#' + defaultHex;
-        var textEl = $('.page_design_template_bg_text[data-template="' + tk + '"]');
-        var colorEl = document.getElementById('page_design_template_bg_' + tk);
-        if (textEl.length) { textEl.val(defaultHex); textEl.removeAttr('placeholder'); }
-        if (colorEl) colorEl.value = defaultHex;
-    });
-    $(document).on('change', '[id^="page_design_template_bg_"]', function() {
-        var id = this.id;
-        if (id.indexOf('_text') !== -1) return;
-        var tk = id.replace('page_design_template_bg_', '');
-        var textEl = $('.page_design_template_bg_text[data-template="' + tk + '"]');
-        if (textEl.length) textEl.val(this.value);
-    });
-    $(document).on('input change', '.page_design_template_bg_text', function() {
-        var tk = $(this).data('template');
-        var c = document.getElementById('page_design_template_bg_' + tk);
-        var v = (this.value || '').trim();
-        if (c && v && /^#?[0-9a-fA-F]{6}$/.test(v)) c.value = v.charAt(0) === '#' ? v : '#' + v;
+        var $spec = $('#page_design_template_bg_' + tk + '_spectrum');
+        if ($spec.length) {
+            $spec.val(defaultHex);
+            try { if (typeof $spec.spectrum === 'function') $spec.spectrum('set', defaultHex); } catch (e) {}
+        }
+        if (typeof window.refreshPageDesignPreviewDebounced === 'function') window.refreshPageDesignPreviewDebounced();
     });
 
     function savePageDesignOverrides() {
@@ -8593,11 +10036,6 @@ $design_config = array(
         if (cwVal === 'custom') cwVal = $('#page_design_container_width_custom').val() || '900';
         function ensureHex(textId, fallback) {
             var v = ($('#' + textId).val() || '').trim();
-            if (!v) {
-                var colorId = textId.replace('_text', '');
-                var colorEl = document.getElementById(colorId);
-                v = colorEl ? (colorEl.value || '') : '';
-            }
             if (!v || !/^#?[0-9a-fA-F]{6}$/.test(v)) return fallback || '#000000';
             return v.charAt(0) === '#' ? v : '#' + v;
         }
@@ -8612,47 +10050,82 @@ $design_config = array(
         set('design_preset', $('#page_design_design_preset').val());
         set('title_alignment', $('#page_design_title_alignment').val());
         set('primary_color', ensureHex('page_design_primary_color_text', '#1e3a8a'));
-        set('background_color', (function(){ var h = $('#page_design_background_color').val(); var a = $('#page_design_background_alpha').val(); return pageDesignBuildRgba(h, a); })());
+        set('background_color', ($('#page_design_background_color_text').val() || '').trim() || 'rgba(255,255,255,1)');
         set('card_background_color', ensureHex('page_design_card_background_color_text', '#ffffff'));
         set('text_color', ensureHex('page_design_text_color_text', '#1f2937'));
         set('title_text_color', ensureHex('page_design_title_text_color_text', '#1f2937'));
         set('question_text_color', ensureHex('page_design_question_text_color_text', '#1f2937'));
         set('answer_text_color', ensureHex('page_design_answer_text_color_text', '#1f2937'));
         set('font_family', $('#page_design_font_family').val());
+        set('premade_font_mode', $('#page_design_premade_font_mode').val());
+        set('template_lock_mode', $('#page_design_template_lock_mode').val() || 'flexible');
         set('title_font_size', $('#page_design_title_font_size').val());
         set('question_font_size', $('#page_design_question_font_size').val());
         set('answer_font_size', $('#page_design_answer_font_size').val());
         set('container_width', cwVal);
         set('card_style', $('#page_design_card_style').val());
         set('grid_columns', $('#page_design_grid_columns').val());
+        set('video_columns', $('#page_design_video_columns').val());
         set('card_radius', $('#page_design_card_radius').val());
         set('card_padding', $('#page_design_card_padding').val());
         set('card_icon_url', $('#page_design_card_icon_url').val());
         set('card_icon_shape', $('#page_design_card_icon_shape').val());
-        $('.page_design_template_bg_text').each(function() {
-            var tk = $(this).data('template');
+        $('#pageDesignModal [id^="page_design_template_bg_"][id$="_spectrum"]').each(function() {
+            var id = this.id;
+            var tk = id.replace('page_design_template_bg_', '').replace('_spectrum', '');
             var v = ($(this).val() || '').trim();
-            var colorId = 'page_design_template_bg_' + tk;
-            if (!v && document.getElementById(colorId)) v = (document.getElementById(colorId).value || '').trim();
             if (v && v.indexOf('#') !== 0 && /^[0-9a-fA-F]{6}$/.test(v)) v = '#' + v;
-            set('template_bg_' + tk, (v && /^#?[0-9a-fA-F]{6}$/.test(v.replace('#', ''))) ? (v.indexOf('#') === 0 ? v : '#' + v) : '');
+            set('template_bg_' + tk, (v && /^#?[0-9a-fA-F]{6}$/.test(v.replace('#', ''))) ? (v.charAt(0) === '#' ? v : '#' + v) : '');
         });
 
-        sendAjax('save_page_design_overrides_batch', {
+        var selectedPreset = $('#page_design_design_preset').val() || 'custom';
+        var lockMode = $('#page_design_template_lock_mode').val() || 'flexible';
+        if (selectedPreset !== 'custom' && lockMode === 'strict') {
+            var strictSettings = {
+                design_preset: selectedPreset,
+                premade_font_mode: settings.premade_font_mode || 'template_default',
+                template_lock_mode: 'strict'
+            };
+            Object.keys(settings).forEach(function(key) {
+                if (key.indexOf('template_bg_') === 0) strictSettings[key] = settings[key];
+            });
+            settings = strictSettings;
+        }
+
+        var requestScope = {
             page_id: pageDesignModalScope.page_id || 0,
             data_id: pageDesignModalScope.data_id || 0,
-            page_type: pageDesignModalScope.page_type || '',
-            settings: JSON.stringify(settings)
-        }, function(resp) {
-            $saveBtn.prop('disabled', false);
-            if (resp && resp.status === 'success') {
-                showToast('success', 'Page design overrides saved.');
-                closePageDesignModal();
-                refreshTable('assignments');
-            } else {
-                showToast('error', (resp && resp.message) ? resp.message : 'Failed to save.');
-            }
-        }, true, 0, false);
+            page_type: pageDesignModalScope.page_type || ''
+        };
+        function runBatchSave() {
+            sendAjax('save_page_design_overrides_batch', {
+                page_id: requestScope.page_id,
+                data_id: requestScope.data_id,
+                page_type: requestScope.page_type,
+                settings: JSON.stringify(settings)
+            }, function(resp) {
+                $saveBtn.prop('disabled', false);
+                if (resp && resp.status === 'success') {
+                    showToast('success', 'Page design overrides saved.');
+                    closePageDesignModal();
+                    refreshTable('assignments');
+                } else {
+                    showToast('error', (resp && resp.message) ? resp.message : 'Failed to save.');
+                }
+            }, true, 0, false);
+        }
+
+        if (selectedPreset !== 'custom' && lockMode === 'strict') {
+            sendAjax('clear_page_design_overrides', requestScope, function(clearResp) {
+                if (clearResp && clearResp.status === 'success') runBatchSave();
+                else {
+                    $saveBtn.prop('disabled', false);
+                    showToast('error', (clearResp && clearResp.message) ? clearResp.message : 'Failed to enforce strict template lock.');
+                }
+            }, true, 0, false);
+            return;
+        }
+        runBatchSave();
     }
 
     function clearPageDesignOverrides() {
