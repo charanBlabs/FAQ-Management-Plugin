@@ -599,7 +599,7 @@ if (!$is_custom_design) {
 } else {
     // Custom layout: Output inline critical styles only (no CDN dependency)
     echo '<style>
-        .bd-faq-container { width: 100%; max-width: 100%; margin: 0 auto; padding: 1rem 2rem; }
+        .bd-faq-container { width: 100%; max-width: 100%; margin: 0 auto; padding: clamp(12px, 2vw, 24px); box-sizing: border-box; }
         .bd-faq-accordion-item { border: 1px solid #e0e0e0; border-radius: 8px; margin-bottom: 1rem; background: #fff; }
         .bd-faq-header { padding: 1.5rem; cursor: pointer; display: flex; justify-content: space-between; align-items: center; background: #f8f9fa; }
         .bd-faq-header:hover { background: #e9ecef; }

@@ -591,7 +591,7 @@ function handle_update_question($db)
     }
 
     $page = isset($_POST['page']) ? max(1, intval($_POST['page'])) : 1;
-    $per_page = isset($_POST['per_page']) ? max(1, intval($_POST['per_page'])) : 10;
+    $per_page = isset($_POST['per_page']) ? max(1, intval($_POST['per_page'])) : 25;
     $show_all = isset($_POST['show_all']) && $_POST['show_all'] == '1';
     $html = render_questions_table($db, $page, $per_page, $show_all);
     return array('status' => 'success', 'message' => 'Question updated successfully', 'html_questions' => $html);
@@ -606,7 +606,7 @@ function handle_delete_question($db)
         mysql_query("DELETE FROM faq_questions WHERE id = $question_id", $db);
     }
     $page = isset($_POST['page']) ? max(1, intval($_POST['page'])) : 1;
-    $per_page = isset($_POST['per_page']) ? max(1, intval($_POST['per_page'])) : 10;
+    $per_page = isset($_POST['per_page']) ? max(1, intval($_POST['per_page'])) : 25;
     $show_all = isset($_POST['show_all']) && $_POST['show_all'] == '1';
     $html = render_questions_table($db, $page, $per_page, $show_all);
     return array('status' => 'success', 'message' => 'Question deleted successfully', 'html_questions' => $html);
@@ -633,7 +633,7 @@ function handle_bulk_delete_questions($db)
     }
     
     $page = isset($_POST['page']) ? max(1, intval($_POST['page'])) : 1;
-    $per_page = isset($_POST['per_page']) ? max(1, intval($_POST['per_page'])) : 10;
+    $per_page = isset($_POST['per_page']) ? max(1, intval($_POST['per_page'])) : 25;
     $show_all = isset($_POST['show_all']) && $_POST['show_all'] == '1';
     $html = render_questions_table($db, $page, $per_page, $show_all);
     
@@ -695,7 +695,7 @@ function handle_bulk_assign_questions($db)
     }
     
     $page = isset($_POST['page']) ? max(1, intval($_POST['page'])) : 1;
-    $per_page = isset($_POST['per_page']) ? max(1, intval($_POST['per_page'])) : 10;
+    $per_page = isset($_POST['per_page']) ? max(1, intval($_POST['per_page'])) : 25;
     $show_all = isset($_POST['show_all']) && $_POST['show_all'] == '1';
     $html = render_questions_table($db, $page, $per_page, $show_all);
     
@@ -756,7 +756,7 @@ function handle_bulk_delete_groups($db)
     }
     
     $page = isset($_POST['page']) ? max(1, intval($_POST['page'])) : 1;
-    $per_page = isset($_POST['per_page']) ? max(1, intval($_POST['per_page'])) : 10;
+    $per_page = isset($_POST['per_page']) ? max(1, intval($_POST['per_page'])) : 25;
     $show_all = isset($_POST['show_all']) && $_POST['show_all'] == '1';
     $html = render_groups_table($db, $page, $per_page, $show_all);
     
@@ -856,7 +856,7 @@ function handle_save_group($db)
 
         try {
             $page = isset($_POST['page']) ? max(1, intval($_POST['page'])) : 1;
-            $per_page = isset($_POST['per_page']) ? max(1, intval($_POST['per_page'])) : 10;
+            $per_page = isset($_POST['per_page']) ? max(1, intval($_POST['per_page'])) : 25;
             $show_all = isset($_POST['show_all']) && $_POST['show_all'] == '1';
             $html = render_groups_table($db, $page, $per_page, $show_all);
             if ($html === false || $html === null || !is_string($html)) {
@@ -937,7 +937,7 @@ function handle_delete_group($db)
         }
 
         $page = isset($_POST['page']) ? max(1, intval($_POST['page'])) : 1;
-        $per_page = isset($_POST['per_page']) ? max(1, intval($_POST['per_page'])) : 10;
+        $per_page = isset($_POST['per_page']) ? max(1, intval($_POST['per_page'])) : 25;
         $show_all = isset($_POST['show_all']) && $_POST['show_all'] == '1';
         $html = render_groups_table($db, $page, $per_page, $show_all);
         return array('status' => 'success', 'message' => 'Group deleted successfully', 'html_groups' => $html);
@@ -1142,7 +1142,7 @@ function handle_save_assignment($db)
     }
 
     $page = isset($_POST['page']) ? max(1, intval($_POST['page'])) : 1;
-    $per_page = isset($_POST['per_page']) ? max(1, intval($_POST['per_page'])) : 10;
+    $per_page = isset($_POST['per_page']) ? max(1, intval($_POST['per_page'])) : 25;
     $show_all = isset($_POST['show_all']) && $_POST['show_all'] == '1';
     $html = render_assignments_table($db, $page, $per_page, $show_all);
 
@@ -1158,7 +1158,7 @@ function handle_delete_assignment($db)
         mysql_query("DELETE FROM faq_page_assignments WHERE id = $assignment_id", $db);
     }
     $page = isset($_POST['page']) ? max(1, intval($_POST['page'])) : 1;
-    $per_page = isset($_POST['per_page']) ? max(1, intval($_POST['per_page'])) : 10;
+    $per_page = isset($_POST['per_page']) ? max(1, intval($_POST['per_page'])) : 25;
     $show_all = isset($_POST['show_all']) && $_POST['show_all'] == '1';
     $html = render_assignments_table($db, $page, $per_page, $show_all);
     return array('status' => 'success', 'message' => 'Assignment deleted successfully', 'html_assignments' => $html);
@@ -2620,7 +2620,7 @@ function handle_clear_page_design_overrides($db)
 function handle_get_questions_table($db)
 {
     $page = isset($_POST['page']) ? max(1, intval($_POST['page'])) : 1;
-    $per_page = isset($_POST['per_page']) ? max(1, intval($_POST['per_page'])) : 10;
+    $per_page = isset($_POST['per_page']) ? max(1, intval($_POST['per_page'])) : 25;
     $show_all = isset($_POST['show_all']) && $_POST['show_all'] == '1';
     $html = render_questions_table($db, $page, $per_page, $show_all);
     return array('status' => 'success', 'html_questions' => $html);
@@ -2629,7 +2629,7 @@ function handle_get_questions_table($db)
 function handle_get_groups_table($db)
 {
     $page = isset($_POST['page']) ? max(1, intval($_POST['page'])) : 1;
-    $per_page = isset($_POST['per_page']) ? max(1, intval($_POST['per_page'])) : 10;
+    $per_page = isset($_POST['per_page']) ? max(1, intval($_POST['per_page'])) : 25;
     $show_all = isset($_POST['show_all']) && $_POST['show_all'] == '1';
     $html = render_groups_table($db, $page, $per_page, $show_all);
     return array('status' => 'success', 'html_groups' => $html);
@@ -2638,7 +2638,7 @@ function handle_get_groups_table($db)
 function handle_get_assignments_table($db)
 {
     $page = isset($_POST['page']) ? max(1, intval($_POST['page'])) : 1;
-    $per_page = isset($_POST['per_page']) ? max(1, intval($_POST['per_page'])) : 10;
+    $per_page = isset($_POST['per_page']) ? max(1, intval($_POST['per_page'])) : 25;
     $show_all = isset($_POST['show_all']) && $_POST['show_all'] == '1';
     $html = render_assignments_table($db, $page, $per_page, $show_all);
     return array('status' => 'success', 'html_assignments' => $html);
@@ -2772,7 +2772,7 @@ function handle_include_questions_from_group($db)
         }
     }
     $page = isset($_POST['page']) ? max(1, intval($_POST['page'])) : 1;
-    $per_page = isset($_POST['per_page']) ? max(1, intval($_POST['per_page'])) : 10;
+    $per_page = isset($_POST['per_page']) ? max(1, intval($_POST['per_page'])) : 25;
     $show_all = isset($_POST['show_all']) && $_POST['show_all'] == '1';
     $html = render_questions_table($db, $page, $per_page, $show_all);
     return array('status' => 'success', 'message' => $added . ' question(s) added to the group.', 'html_questions' => $html, 'added' => $added);
@@ -3003,7 +3003,7 @@ function handle_get_filtered_questions($db)
                 ORDER BY q.id DESC";
 
     $page = isset($_POST['page']) ? max(1, intval($_POST['page'])) : 1;
-    $per_page = isset($_POST['per_page']) ? max(1, intval($_POST['per_page'])) : 10;
+    $per_page = isset($_POST['per_page']) ? max(1, intval($_POST['per_page'])) : 25;
     $show_all = isset($_POST['show_all']) && $_POST['show_all'] == '1';
 
     $count_sql = "SELECT COUNT(DISTINCT q.id) as total FROM faq_questions q LEFT JOIN faq_group_questions gq ON q.id = gq.question_id $where_clause";
@@ -3154,7 +3154,7 @@ function handle_get_filtered_assignments($db)
                 ORDER BY display_name ASC, sort_order ASC, a.id DESC";
 
     $page = isset($_POST['page']) ? max(1, intval($_POST['page'])) : 1;
-    $per_page = isset($_POST['per_page']) ? max(1, intval($_POST['per_page'])) : 10;
+    $per_page = isset($_POST['per_page']) ? max(1, intval($_POST['per_page'])) : 25;
     $show_all = isset($_POST['show_all']) && $_POST['show_all'] == '1';
 
     $count_sql = "SELECT COUNT(*) as total 
@@ -4694,12 +4694,12 @@ $design_config = array(
                             <ul class="inline_list accordion-content" role="tabpanel">
                                 <li class="faq-setting-where-used">Used for the FAQ section heading (e.g. &ldquo;Frequently Asked Questions&rdquo;) and the area behind it.</li>
                                 <li>
-                                    <label for="customization_background_color_text">Background</label>
+                                    <label for="customization_background_color_text">Background + Opacity</label>
                                     <input type="text" name="background_color" class="faq-spectrum-input faq-spectrum-alpha" id="customization_background_color_text" data-setting="background_color" value="<?php echo htmlspecialchars($background_color); ?>" placeholder="rgba(255,255,255,1)">
-                                    <small class="text-muted" style="display: block; margin-top: 4px;">Section background (behind title and all content). Use picker for transparency.</small>
+                                    <small class="text-muted" style="display: block; margin-top: 4px;">Section background (behind title and all content). Use picker to set opacity.</small>
                                 </li>
                                 <li>
-                                    <label for="customization_title_font_size">Font size (px)</label>
+                                    <label for="customization_title_font_size">Title text size (px)</label>
                                     <input type="number" name="title_font_size" id="customization_title_font_size" value="<?php echo htmlspecialchars($title_font_size); ?>" min="12" max="72" oninput="saveCustomizationSettingDebounced('title_font_size', this.value)" placeholder="32">
                                 </li>
                                 <li>
@@ -4726,16 +4726,16 @@ $design_config = array(
                                 <li class="faq-setting-where-used">Applied to each question row when collapsed (and to the answer area background).</li>
                                 <li>
                                     <label for="customization_card_background_color_text">Background</label>
-                                    <input type="text" name="card_background_color" class="faq-spectrum-input" id="customization_card_background_color_text" data-setting="card_background_color" value="<?php echo htmlspecialchars($card_background_color); ?>" placeholder="#ffffff">
+                                    <input type="text" name="card_background_color" class="faq-spectrum-input" id="customization_card_background_color_text" data-setting="card_background_color" value="<?php echo htmlspecialchars($card_background_color); ?>" placeholder="#ffffff" onchange="var a=document.getElementById('customization_card_background_color_text_active_answer_alias');if(a)a.value=this.value;">
                                     <small class="text-muted" style="display: block; margin-top: 4px;">Card/item background for each Q&amp;A block.</small>
                                 </li>
                                 <li>
-                                    <label for="customization_question_font_size">Font size (px)</label>
-                                    <input type="number" name="question_font_size" id="customization_question_font_size" value="<?php echo htmlspecialchars($question_font_size); ?>" min="12" max="36" oninput="saveCustomizationSettingDebounced('question_font_size', this.value)" placeholder="18">
+                                    <label for="customization_question_font_size">Question text size (px)</label>
+                                    <input type="number" name="question_font_size" id="customization_question_font_size" value="<?php echo htmlspecialchars($question_font_size); ?>" min="12" max="36" oninput="var a=document.getElementById('customization_question_font_size_active_alias');if(a)a.value=this.value;saveCustomizationSettingDebounced('question_font_size', this.value)" placeholder="18">
                                 </li>
                                 <li>
                                     <label for="customization_question_text_color_text">Text color</label>
-                                    <input type="text" name="question_text_color" class="faq-spectrum-input" id="customization_question_text_color_text" data-setting="question_text_color" value="<?php echo htmlspecialchars($question_text_color); ?>" placeholder="#1f2937">
+                                    <input type="text" name="question_text_color" class="faq-spectrum-input" id="customization_question_text_color_text" data-setting="question_text_color" value="<?php echo htmlspecialchars($question_text_color); ?>" placeholder="#1f2937" onchange="var a=document.getElementById('customization_question_text_color_text_active_alias');if(a)a.value=this.value;">
                                 </li>
                                 <li>
                                     <label for="customization_card_style">Block style</label>
@@ -4757,15 +4757,19 @@ $design_config = array(
                                 <a class="expand_module" href="#" aria-expanded="false"><i class="fa fa-chevron-down"></i></a>
                             </h2>
                             <ul class="inline_list accordion-content" role="tabpanel">
-                                <li class="faq-setting-where-used">When a question is expanded (active), this color highlights the question row. Text uses contrast (e.g. white on dark).</li>
+                                <li class="faq-setting-where-used">When a question is expanded (active), these settings control active question background, text size, and text color.</li>
                                 <li>
                                     <label for="customization_primary_color_text">Background color</label>
                                     <input type="text" name="primary_color" class="faq-spectrum-input" id="customization_primary_color_text" data-setting="primary_color" value="<?php echo htmlspecialchars($primary_color); ?>" placeholder="#1e3a8a">
                                     <small class="text-muted" style="display: block; margin-top: 4px;">Theme/accent; used as active question highlight, borders, and accents.</small>
                                 </li>
                                 <li>
-                                    <label>Font size &amp; text color</label>
-                                    <small class="text-muted" style="display: block;">Active question uses the same font size as All Questions. Text color is auto-contrast (white on dark) for readability.</small>
+                                    <label for="customization_question_font_size_active_alias">Question text size (px)</label>
+                                    <input type="number" name="question_font_size_active_alias" id="customization_question_font_size_active_alias" value="<?php echo htmlspecialchars($question_font_size); ?>" min="12" max="36" oninput="document.getElementById('customization_question_font_size').value=this.value;saveCustomizationSettingDebounced('question_font_size', this.value)" placeholder="18">
+                                </li>
+                                <li>
+                                    <label for="customization_question_text_color_text_active_alias">Text color</label>
+                                    <input type="text" name="question_text_color_active_alias" class="faq-spectrum-input" id="customization_question_text_color_text_active_alias" value="<?php echo htmlspecialchars($question_text_color); ?>" placeholder="#1f2937" onchange="document.getElementById('customization_question_text_color_text').value=this.value;saveCustomizationSetting('question_text_color', this.value);">
                                 </li>
                             </ul>
                         </div>
@@ -4776,9 +4780,13 @@ $design_config = array(
                                 <a class="expand_module" href="#" aria-expanded="false"><i class="fa fa-chevron-down"></i></a>
                             </h2>
                             <ul class="inline_list accordion-content" role="tabpanel">
-                                <li class="faq-setting-where-used">The visible answer area when a question is expanded. Background usually matches the card or stays white.</li>
+                                <li class="faq-setting-where-used">The visible answer area when a question is expanded. Set background, answer text size, and answer text color here.</li>
                                 <li>
-                                    <label for="customization_answer_font_size">Font size (px)</label>
+                                    <label for="customization_card_background_color_text_active_answer_alias">Background</label>
+                                    <input type="text" name="active_answer_background_alias" class="faq-spectrum-input" id="customization_card_background_color_text_active_answer_alias" value="<?php echo htmlspecialchars($card_background_color); ?>" placeholder="#ffffff" onchange="document.getElementById('customization_card_background_color_text').value=this.value;saveCustomizationSetting('card_background_color', this.value);">
+                                </li>
+                                <li>
+                                    <label for="customization_answer_font_size">Answer text size (px)</label>
                                     <input type="number" name="answer_font_size" id="customization_answer_font_size" value="<?php echo htmlspecialchars($answer_font_size); ?>" min="12" max="24" oninput="saveCustomizationSettingDebounced('answer_font_size', this.value)" placeholder="16">
                                 </li>
                                 <li>
@@ -4926,7 +4934,7 @@ $design_config = array(
                                             val = c.toHexString();
                                         }
                                         $el.val(val);
-                                        if (typeof window.saveCustomizationSetting === 'function') window.saveCustomizationSetting(setting, val);
+                                        if (setting && typeof window.saveCustomizationSetting === 'function') window.saveCustomizationSetting(setting, val);
                                         if (typeof window.refreshFaqLivePreviewDebounced === 'function') window.refreshFaqLivePreviewDebounced();
                                     }
                                 });
@@ -5155,11 +5163,8 @@ $design_config = array(
                         <input type="text" id="group-search" placeholder="Search groups by name or slug..." onkeyup="debouncedFilterGroups()" onblur="hideSearchLoader('group-search')">
                         <label class="faq-table-toolbar-label">Show per page:</label>
                         <select id="groups-per-page" onchange="changePerPage('groups', this.value)">
-                            <option value="10">10</option>
                             <option value="25" selected>25</option>
-                            <option value="50">50</option>
-                            <option value="100">100</option>
-                            <option value="all">All</option>
+                            <option value="all">Show All</option>
                         </select>
                         <label class="faq-table-toolbar-check-label">
                             <input type="checkbox" class="form-check-input" id="show-system-groups" checked onchange="filterGroups()">
@@ -5187,7 +5192,7 @@ $design_config = array(
                 </div>
 
                 <div id="container-groups">
-                    <?php echo render_groups_table($db, 1, 10, false); ?>
+                    <?php echo render_groups_table($db, 1, 25, false); ?>
                 </div>
             </div>
         </div>
@@ -5219,11 +5224,8 @@ $design_config = array(
                     <div class="faq-toolbar-group">
                         <label class="faq-toolbar-label-inline" for="questions-per-page"><span class="faq-toolbar-label-text">Per page</span></label>
                         <select id="questions-per-page" class="faq-toolbar-select faq-toolbar-select-sm" onchange="changePerPage('questions', this.value)">
-                            <option value="10">10</option>
                             <option value="25" selected>25</option>
-                            <option value="50">50</option>
-                            <option value="100">100</option>
-                            <option value="all">All</option>
+                            <option value="all">Show All</option>
                         </select>
                     </div>
                 </div>
@@ -5269,7 +5271,7 @@ $design_config = array(
                 </div>
 
                 <div id="container-questions">
-                    <?php echo render_questions_table($db, 1, 10, false); ?>
+                    <?php echo render_questions_table($db, 1, 25, false); ?>
                 </div>
                 <p class="faq-questions-priority-link">
                     <a href="#" class="faq-link-to-priority" onclick="switchToPriorityTab(); return false;"><i class="fa fa-sort"></i> Set display order for questions in a group &rarr; <strong>Set Priority</strong></a>
@@ -5296,11 +5298,8 @@ $design_config = array(
                         </select>
                         <label class="faq-table-toolbar-label">Show per page:</label>
                         <select id="assignments-per-page" onchange="changePerPage('assignments', this.value)">
-                            <option value="10">10</option>
                             <option value="25" selected>25</option>
-                            <option value="50">50</option>
-                            <option value="100">100</option>
-                            <option value="all">All</option>
+                            <option value="all">Show All</option>
                         </select>
                     </div>
                     <button class="faq-plugin-btn faq-plugin-btn-primary faq-table-header-btn" onclick="openAssignmentModal()">
@@ -5377,9 +5376,10 @@ $design_config = array(
                         <h4 style="margin:0 0 10px 0; font-size:16px; color:#1f2937;"><i class="fa fa-sliders"></i> Custom Settings Details</h4>
                         <ul style="margin:0; padding-left:18px; color:#475569; font-size:13px; line-height:1.7;">
                             <li><strong>Layout & Width:</strong> Controls structure (accordion, grid, video, tabs) and FAQ container width.</li>
-                            <li><strong>Title Settings:</strong> Controls title background, title size, title alignment, and title color.</li>
-                            <li><strong>All Questions:</strong> Controls normal card background, question font size, and default block style.</li>
-                            <li><strong>Active Question / Active Answer:</strong> Controls open-state colors and answer text readability.</li>
+                            <li><strong>Title Settings:</strong> Controls title background + opacity, title text size, alignment, and color.</li>
+                            <li><strong>All Questions:</strong> Controls normal card background, question text size, question text color, and block style.</li>
+                            <li><strong>Active Question:</strong> Controls active question background, text size, and text color while open.</li>
+                            <li><strong>Active Answer:</strong> Controls open answer background, answer text size, and answer text color.</li>
                             <li><strong>Grid/Card Options:</strong> Use for card-style layouts only (columns, radius, padding, icon).</li>
                         </ul>
                     </div>
@@ -5952,10 +5952,11 @@ $design_config = array(
                                 <a class="expand_module"><i class="fa fa-chevron-down"></i></a>
                             </h2>
                             <ul class="inline_list accordion-content" role="tabpanel">
+                                <li class="faq-setting-where-used">Used for section heading area (title background, title text, and alignment).</li>
                                 <li>
                                     <div class="row">
                                         <div class="col-md-6" style="margin-bottom: 10px;">
-                                            <label class="faq-plugin-label">Background (RGBA)</label>
+                                            <label class="faq-plugin-label">Background + Opacity</label>
                                             <input type="text" class="faq-spectrum-input faq-spectrum-alpha" id="page_design_background_color_text" data-setting="background_color" data-page-design="1" value="rgba(255,255,255,1)" placeholder="rgba(255,255,255,1)">
                                             <input type="hidden" id="page_design_background_alpha" value="100">
                                         </div>
@@ -5970,7 +5971,7 @@ $design_config = array(
                                     </div>
                                     <div class="row">
                                         <div class="col-md-3" style="margin-bottom: 10px;">
-                                            <label class="faq-plugin-label">Font size (px)</label>
+                                            <label class="faq-plugin-label">Title text size (px)</label>
                                             <input type="number" class="faq-plugin-input" id="page_design_title_font_size" min="12" max="72" placeholder="32" style="width: 100%;">
                                         </div>
                                         <div class="col-md-3" style="margin-bottom: 10px;">
@@ -5987,6 +5988,7 @@ $design_config = array(
                                 <a class="expand_module"><i class="fa fa-chevron-down"></i></a>
                             </h2>
                             <ul class="inline_list accordion-content" role="tabpanel">
+                                <li class="faq-setting-where-used">Used for collapsed question cards and default card text styling.</li>
                                 <li>
                                     <div class="row">
                                         <div class="col-md-3" style="margin-bottom: 10px;">
@@ -5994,7 +5996,7 @@ $design_config = array(
                                             <input type="text" class="faq-spectrum-input" id="page_design_card_background_color_text" data-setting="card_background_color" data-page-design="1" value="#ffffff" placeholder="#ffffff">
                                         </div>
                                         <div class="col-md-3" style="margin-bottom: 10px;">
-                                            <label class="faq-plugin-label">Font size (px)</label>
+                                            <label class="faq-plugin-label">Question text size (px)</label>
                                             <input type="number" class="faq-plugin-input" id="page_design_question_font_size" min="12" max="36" placeholder="18" style="width: 100%;">
                                         </div>
                                         <div class="col-md-3" style="margin-bottom: 10px;">
@@ -6029,11 +6031,20 @@ $design_config = array(
                                 <a class="expand_module"><i class="fa fa-chevron-down"></i></a>
                             </h2>
                             <ul class="inline_list accordion-content" role="tabpanel">
+                                <li class="faq-setting-where-used">Used when a question is active/open.</li>
                                 <li>
                                     <div class="row">
                                         <div class="col-md-4" style="margin-bottom: 10px;">
                                             <label class="faq-plugin-label">Background color</label>
                                             <input type="text" class="faq-spectrum-input" id="page_design_primary_color_text" data-setting="primary_color" data-page-design="1" value="#1e3a8a" placeholder="#1e3a8a">
+                                        </div>
+                                        <div class="col-md-4" style="margin-bottom: 10px;">
+                                            <label class="faq-plugin-label">Question text size (px)</label>
+                                            <input type="number" class="faq-plugin-input" id="page_design_question_font_size_active_alias" min="12" max="36" placeholder="18" style="width: 100%;" oninput="document.getElementById('page_design_question_font_size').value=this.value;refreshPageDesignPreviewDebounced();">
+                                        </div>
+                                        <div class="col-md-4" style="margin-bottom: 10px;">
+                                            <label class="faq-plugin-label">Text color</label>
+                                            <input type="text" class="faq-spectrum-input" id="page_design_question_text_color_text_active_alias" value="#1f2937" placeholder="#1f2937" onchange="document.getElementById('page_design_question_text_color_text').value=this.value;refreshPageDesignPreviewDebounced();">
                                         </div>
                                     </div>
                                 </li>
@@ -6045,9 +6056,11 @@ $design_config = array(
                                 <a class="expand_module"><i class="fa fa-chevron-down"></i></a>
                             </h2>
                             <ul class="inline_list accordion-content" role="tabpanel">
+                                <li class="faq-setting-where-used">Used for the visible answer area under the active question.</li>
                                 <li>
                                     <div class="row">
-                                        <div class="col-md-3" style="margin-bottom: 10px;"><label class="faq-plugin-label">Font size (px)</label><input type="number" class="faq-plugin-input" id="page_design_answer_font_size" min="12" max="24" placeholder="16" style="width: 100%;"></div>
+                                        <div class="col-md-3" style="margin-bottom: 10px;"><label class="faq-plugin-label">Background</label><input type="text" class="faq-spectrum-input" id="page_design_card_background_color_text_active_answer_alias" value="#ffffff" placeholder="#ffffff" onchange="document.getElementById('page_design_card_background_color_text').value=this.value;refreshPageDesignPreviewDebounced();"></div>
+                                        <div class="col-md-3" style="margin-bottom: 10px;"><label class="faq-plugin-label">Answer text size (px)</label><input type="number" class="faq-plugin-input" id="page_design_answer_font_size" min="12" max="24" placeholder="16" style="width: 100%;"></div>
                                         <div class="col-md-3" style="margin-bottom: 10px;">
                                             <label class="faq-plugin-label">Text color</label>
                                             <input type="text" class="faq-spectrum-input" id="page_design_answer_text_color_text" data-setting="answer_text_color" data-page-design="1" value="#1f2937" placeholder="#1f2937" onchange="togglePageDesignDefaultTextColorVisibility();">
@@ -6528,6 +6541,27 @@ $design_config = array(
         return 'rgba(' + rgb.r + ',' + rgb.g + ',' + rgb.b + ',' + a + ')';
     }
 
+    function faqNormalizeOpacityColor(value) {
+        var v = (value || '').trim();
+        if (!v) return 'rgba(255,255,255,1)';
+        if (/^#?[0-9a-fA-F]{6}$/.test(v)) {
+            var hex = v.charAt(0) === '#' ? v : ('#' + v);
+            return faqBuildRgba(hex, 100);
+        }
+        var rgb = v.match(/^rgb\s*\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$/i);
+        if (rgb) {
+            return 'rgba(' + Math.max(0, Math.min(255, parseInt(rgb[1], 10))) + ',' + Math.max(0, Math.min(255, parseInt(rgb[2], 10))) + ',' + Math.max(0, Math.min(255, parseInt(rgb[3], 10))) + ',1)';
+        }
+        var rgba = v.match(/^rgba\s*\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*([0-9]*\.?[0-9]+)\s*\)$/i);
+        if (rgba) {
+            var alpha = parseFloat(rgba[4]);
+            if (isNaN(alpha)) alpha = 1;
+            alpha = Math.max(0, Math.min(1, alpha));
+            return 'rgba(' + Math.max(0, Math.min(255, parseInt(rgba[1], 10))) + ',' + Math.max(0, Math.min(255, parseInt(rgba[2], 10))) + ',' + Math.max(0, Math.min(255, parseInt(rgba[3], 10))) + ',' + alpha + ')';
+        }
+        return 'rgba(255,255,255,1)';
+    }
+
     window.faqSyncBackgroundColorFromPicker = function() {
         var textEl = document.getElementById('customization_background_color_text');
         var text = textEl ? textEl.value.trim() : '';
@@ -6608,6 +6642,11 @@ $design_config = array(
     };
     
     window.saveCustomizationSetting = async function(settingKey, settingValue, suppressToast) {
+        if (settingKey === 'background_color') {
+            settingValue = faqNormalizeOpacityColor(settingValue);
+            var bgEl = document.getElementById('customization_background_color_text');
+            if (bgEl) bgEl.value = settingValue;
+        }
         try {
             const response = await sendAjax('save_design_setting', {
                 setting_key: settingKey,
@@ -7010,7 +7049,7 @@ $design_config = array(
         }
         var isAll = (String(perPage).toLowerCase() === 'all');
         paginationState[tableType].show_all = isAll;
-        paginationState[tableType].per_page = isAll ? 10 : Math.max(1, parseInt(perPage, 10));
+        paginationState[tableType].per_page = isAll ? 25 : Math.max(1, parseInt(perPage, 10));
         paginationState[tableType].page = 1;
 
         if (tableType === 'questions') {
@@ -7100,7 +7139,7 @@ $design_config = array(
         var page = parseInt($btn.attr('data-faq-page'), 10);
         if (!tableType || isNaN(page) || page < 1) return;
         if (!paginationState[tableType]) {
-            paginationState[tableType] = { page: 1, per_page: 10, show_all: false };
+            paginationState[tableType] = { page: 1, per_page: 25, show_all: false };
         }
         paginationState[tableType].page = page;
         refreshTable(tableType);
@@ -7109,7 +7148,7 @@ $design_config = array(
     function refreshTable(tableType) {
         var state = paginationState[tableType] || {
             page: 1,
-            per_page: 10,
+            per_page: 25,
             show_all: false
         };
         var action = '';
@@ -7121,6 +7160,11 @@ $design_config = array(
             containerId = 'container-groups';
             responseKey = 'html_groups';
         } else if (tableType === 'questions') {
+            var selectedGroup = $('#question-group-filter').val() || '0';
+            if (selectedGroup === '0' || selectedGroup === '') {
+                showQuestionsSelectGroupPlaceholder();
+                return;
+            }
             action = 'get_questions_table';
             containerId = 'container-questions';
             responseKey = 'html_questions';
@@ -7916,7 +7960,7 @@ $design_config = array(
         
         var state = paginationState.questions || {
             page: 1,
-            per_page: 10,
+            per_page: 25,
             show_all: false
         };
         var formData = {
@@ -7960,7 +8004,7 @@ $design_config = array(
             if (isConfirm) {
                 var state = paginationState.questions || {
                     page: 1,
-                    per_page: 10,
+                    per_page: 25,
                     show_all: false
                 };
                 sendAjax('delete_question', {
@@ -8057,7 +8101,7 @@ $design_config = array(
                 closeOnConfirm: false
             }, function(isConfirm) {
                 if (isConfirm) {
-                    var state = paginationState.questions || { page: 1, per_page: 10, show_all: false };
+                    var state = paginationState.questions || { page: 1, per_page: 25, show_all: false };
                     sendAjax('bulk_delete_questions', {
                         question_ids: selectedIds,
                         page: state.page,
@@ -8093,7 +8137,7 @@ $design_config = array(
                 closeOnConfirm: false
             }, function(isConfirm) {
                 if (isConfirm) {
-                    var state = paginationState.questions || { page: 1, per_page: 10, show_all: false };
+                    var state = paginationState.questions || { page: 1, per_page: 25, show_all: false };
                     sendAjax('bulk_assign_questions', {
                         question_ids: selectedIds,
                         group_id: groupId,
@@ -8283,7 +8327,7 @@ $design_config = array(
 
         var state = paginationState.groups || {
             page: 1,
-            per_page: 10,
+            per_page: 25,
             show_all: false
         };
         var formData = {
@@ -8447,7 +8491,7 @@ $design_config = array(
 
         var state = paginationState.groups || {
             page: 1,
-            per_page: 10,
+            per_page: 25,
             show_all: false
         };
         
@@ -8511,7 +8555,7 @@ $design_config = array(
 
         var state = paginationState.questions || {
             page: 1,
-            per_page: 10,
+            per_page: 25,
             show_all: false
         };
         
@@ -8566,7 +8610,7 @@ $design_config = array(
 
         var state = paginationState.assignments || {
             page: 1,
-            per_page: 10,
+            per_page: 25,
             show_all: false
         };
 
@@ -8833,7 +8877,7 @@ $design_config = array(
             if (isConfirm) {
                 var state = paginationState.groups || {
                     page: 1,
-                    per_page: 10,
+                    per_page: 25,
                     show_all: false
                 };
                 sendAjax('delete_group', {
@@ -8917,7 +8961,7 @@ $design_config = array(
             closeOnConfirm: false
         }, function(isConfirm) {
             if (isConfirm) {
-                var state = paginationState.groups || { page: 1, per_page: 10, show_all: false };
+                var state = paginationState.groups || { page: 1, per_page: 25, show_all: false };
                 sendAjax('bulk_delete_groups', {
                     group_ids: selectedIds,
                     page: state.page,
@@ -9710,6 +9754,9 @@ $design_config = array(
         $('#page_design_title_font_size').val(o.title_font_size || '32');
         $('#page_design_question_font_size').val(o.question_font_size || '18');
         $('#page_design_answer_font_size').val(o.answer_font_size || '16');
+        $('#page_design_question_font_size_active_alias').val(o.question_font_size || '18');
+        $('#page_design_question_text_color_text_active_alias').val(o.question_text_color || '#1f2937');
+        $('#page_design_card_background_color_text_active_answer_alias').val(o.card_background_color || '#ffffff');
         var cw = o.container_width || '900';
         if (cw === '100%' || cw === '900' || cw === '1100' || cw === '1400') {
             $('#page_design_container_width').val(cw);
@@ -9881,6 +9928,9 @@ $design_config = array(
                 $('#page_design_title_font_size').val(o.title_font_size || '32');
                 $('#page_design_question_font_size').val(o.question_font_size || '18');
                 $('#page_design_answer_font_size').val(o.answer_font_size || '16');
+                $('#page_design_question_font_size_active_alias').val(o.question_font_size || '18');
+                $('#page_design_question_text_color_text_active_alias').val(o.question_text_color || '#1f2937');
+                $('#page_design_card_background_color_text_active_answer_alias').val(o.card_background_color || '#ffffff');
                 var cw = o.container_width || '900';
                 if (cw === '100%' || cw === '900' || cw === '1100' || cw === '1400') {
                     $('#page_design_container_width').val(cw);
@@ -10050,7 +10100,7 @@ $design_config = array(
         set('design_preset', $('#page_design_design_preset').val());
         set('title_alignment', $('#page_design_title_alignment').val());
         set('primary_color', ensureHex('page_design_primary_color_text', '#1e3a8a'));
-        set('background_color', ($('#page_design_background_color_text').val() || '').trim() || 'rgba(255,255,255,1)');
+        set('background_color', faqNormalizeOpacityColor(($('#page_design_background_color_text').val() || '').trim() || 'rgba(255,255,255,1)'));
         set('card_background_color', ensureHex('page_design_card_background_color_text', '#ffffff'));
         set('text_color', ensureHex('page_design_text_color_text', '#1f2937'));
         set('title_text_color', ensureHex('page_design_title_text_color_text', '#1f2937'));
@@ -10212,7 +10262,7 @@ $design_config = array(
 
         var state = paginationState.assignments || {
             page: 1,
-            per_page: 10,
+            per_page: 25,
             show_all: false
         };
         var formData = Object.assign({}, baseFormData);
@@ -10256,7 +10306,7 @@ $design_config = array(
             if (isConfirm) {
                 var state = paginationState.assignments || {
                     page: 1,
-                    per_page: 10,
+                    per_page: 25,
                     show_all: false
                 };
                 sendAjax('delete_assignment', {
@@ -10598,4 +10648,6 @@ if (ob_get_level() && !isset($_POST['bd_faq_ajax'])) {
     ob_end_flush();
 }
 ?>
+
+
 

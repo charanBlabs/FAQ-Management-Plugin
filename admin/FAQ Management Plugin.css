@@ -55,37 +55,50 @@
 }
 
 
+#faq-plugin-root,
 .faq-plugin-container {
-	background: #f5f7fa;
+	--faq-ui-bg: #f8fafc;
+	--faq-ui-surface: #ffffff;
+	--faq-ui-border: #dbe3ec;
+	--faq-ui-text: #1f2937;
+	--faq-ui-muted: #64748b;
+	--faq-ui-primary: #276ccf;
+	--faq-ui-primary-soft: #eaf2ff;
+	--faq-ui-radius: 10px;
+	--faq-ui-gap: 12px;
+}
+
+.faq-plugin-container {
+	background: var(--faq-ui-bg);
 	min-height: 100vh;
-	padding: 25px 15px;
+	padding: 18px 12px;
 }
 .faq-plugin-header {
-	background: #ffffff;
-	border-radius: 16px;
-	padding: 24px 32px;
-	margin-bottom: 24px;
-	box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
-	border: 1px solid #e5e9f0;
+	background: var(--faq-ui-surface);
+	border-radius: var(--faq-ui-radius);
+	padding: 16px 18px;
+	margin-bottom: 14px;
+	box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+	border: 1px solid var(--faq-ui-border);
 }
 .faq-plugin-header h2 {
 	margin: 0;
-	font-size: 28px;
+	font-size: 22px;
 	font-weight: 700;
-	color: #1a202c;
-	letter-spacing: -0.5px;
+	color: var(--faq-ui-text);
+	letter-spacing: 0;
 }
 
 
 .faq-plugin-tabs {
-	background: #ffffff;
-	border-radius: 16px;
-	padding: 8px;
-	margin-bottom: 24px;
-	box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
-	border: 1px solid #e5e9f0;
+	background: var(--faq-ui-surface);
+	border-radius: var(--faq-ui-radius);
+	padding: 6px;
+	margin-bottom: 14px;
+	box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+	border: 1px solid var(--faq-ui-border);
 	display: flex;
-	gap: 8px;
+	gap: 6px;
 	overflow-x: auto;
 }
 .faq-plugin-tabs .nav-item {
@@ -94,11 +107,11 @@
 }
 .faq-plugin-tabs .nav-link {
 	font-weight: 600;
-	color: #64748b;
+	color: var(--faq-ui-muted);
 	border: none;
-	border-radius: 12px;
-	padding: 16px 20px;
-	transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+	border-radius: 8px;
+	padding: 10px 12px;
+	transition: all 0.2s ease;
 	background: transparent;
 	position: relative;
 	text-align: center;
@@ -107,37 +120,29 @@
 .faq-plugin-tabs .nav-link:hover {
 	background: #f1f5f9;
 	color: #334155;
-	transform: translateY(-2px);
+	transform: none;
 }
 .faq-plugin-tabs .nav-link.active {
-	background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-	color: #ffffff !important;
-	box-shadow: 0 4px 12px rgba(102, 126, 234, 0.4);
-	transform: translateY(-2px);
+	background: var(--faq-ui-primary-soft);
+	color: var(--faq-ui-primary) !important;
+	box-shadow: none;
+	transform: none;
+	border: 1px solid #c8dcff;
 }
 
 .faq-plugin-tabs .nav-link.active strong {
-    color: #ffffff !important;
+    color: var(--faq-ui-primary) !important;
     font-weight: 700 !important;
-    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
+    text-shadow: none;
 }
 
 .faq-plugin-tabs .nav-link.active small {
-    color: #ffffff !important;
-    opacity: 0.95 !important;
+    color: #35588f !important;
+    opacity: 1 !important;
 }
 
 .faq-plugin-tabs .nav-link.active::before {
-	content: '';
-	position: absolute;
-	bottom: -8px;
-	left: 50%;
-	transform: translateX(-50%);
-	width: 0;
-	height: 0;
-	border-left: 8px solid transparent;
-	border-right: 8px solid transparent;
-	border-top: 8px solid #667eea;
+	display: none;
 }
 .faq-plugin-tabs .nav-link strong {
 	display: block;
@@ -2366,23 +2371,24 @@
 	display: table;
 	clear: both;
 }
-/* Each section = setting_holder (grey box, two-column layout) */
+/* Each section = compact single-column card */
 .faq-plugin-container .accordion .setting_holder {
-	background: #ebeff3;
-	border: none !important;
-	display: inline-block;
-	margin: 0 10px 20px;
-	vertical-align: top;
-	width: calc(50% - 22px);
+	background: #eef3f8;
+	border: 1px solid #dbe3ec !important;
+	display: block;
+	margin: 0 0 12px;
+	width: 100%;
+	max-width: 880px;
 	transition: all 300ms ease 0ms;
 	-moz-transition: all 300ms ease 0ms;
 	-webkit-transition: all 300ms ease 0ms;
 	-o-transition: all 300ms ease 0ms;
-	box-shadow: 0 0 0 1px inset #dadee2;
+	box-shadow: none;
 	box-sizing: border-box;
+	border-radius: 8px;
 }
 .faq-plugin-container .accordion-section {
-	border-radius: 4px;
+	border-radius: 8px;
 	overflow: hidden;
 }
 .faq-plugin-container .accordion-section:last-child {
@@ -2427,7 +2433,7 @@
 	padding: 0 20px;
 	background: #f5f7fa;
 	box-shadow: 0 0 0 1px inset #dadee2;
-	border-radius: 0 0 4px 4px;
+	border-radius: 0 0 8px 8px;
 	box-sizing: border-box;
 	max-height: 0;
 	overflow: hidden;
@@ -2885,7 +2891,7 @@
 
 @media (max-width: 1400px) {
 	.faq-plugin-container .accordion .setting_holder {
-		width: calc(50% - 22px);
+		width: 100%;
 	}
 }
 @media (max-width: 1200px) {
@@ -2896,8 +2902,8 @@
 		font-size: 16px;
 	}
 	.faq-plugin-container .accordion .setting_holder {
-		width: calc(50% - 16px);
-		margin: 0 8px 14px;
+		width: 100%;
+		margin: 0 0 12px;
 	}
 }
 @media (max-width: 992px) {
